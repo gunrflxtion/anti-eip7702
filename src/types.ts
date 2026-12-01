@@ -1,4 +1,5 @@
 // Shared contracts for the ANTI EIP-7702 engine.
+import type { AlertFacts } from './agents/types.js';
 // Every lane MUST import these types and match these shapes exactly.
 // Do not change this file without coordinator approval.
 
@@ -110,4 +111,8 @@ export interface Eip7702Alert {
   txHash: string | null;
   blockNumber: number | null;
   createdAt: string;
+  /** Optional facts for the agents-mode policy engine. Absent for
+   *  alerts from paths that do not carry one authorization (for
+   *  example drain alerts from logs). */
+  facts?: AlertFacts;
 }

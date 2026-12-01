@@ -1,6 +1,7 @@
 import { type PublicClient, type Address, getAddress } from 'viem';
 import { recoverAuthorizationAddress } from 'viem/utils';
 import type { Eip7702Alert, AlertLevel } from './types.js';
+import type { AlertFacts } from './agents/types.js';
 import { saveEip7702Alert } from './store.js';
 
 const DELEGATION_PREFIX = '0xef0100';
@@ -322,6 +323,36 @@ export function createDelegationWatcher(options: {
   const trackedEoas: TrackedEoa[] = [];
   const seenCallerEoaPairs = new Set<string>();
 
+  // Cache of delegate bytecode size, one read-only eth_getCode per
+  // delegate. Size is (hex length - 2) / 2; a delegate with no code is 0.
+  const bytecodeSizeCache = new Map<string, number>();
+
+  async function getDelegateBytecodeSize(delegate: string): Promise<number> {
+    const key = delegate.toLowerCase();
+    const cached = bytecodeSizeCache.get(key);
+    if (cached !== undefined) return cached;
+    try {
+      const code = await client.getBytecode({ address: delegate as `0x${string}` });
+      const size = code ? Math.max(0, (code.length - 2) / 2) : 0;
+      bytecodeSizeCache.set(key, size);
+      return size;
+    } catch {
+      return 0;
+    }
+  }
+
+  async function buildFacts(args: { delegate: string; chainId: bigint; blockNumber: number }): Promise<AlertFacts> {
+    const stats = delegateStats.get(args.delegate);
+    const firstSeenBlock = stats?.firstSeenBlock ?? null;
+    return {
+      chainId: args.chainId,
+      delegate: args.delegate,
+      bytecodeSize: await getDelegateBytecodeSize(args.delegate),
+      verified: isKnownGoodDelegate(args.delegate),
+      delegateAgeBlocks: firstSeenBlock === null ? null : args.blockNumber - firstSeenBlock,
+    };
+  }
+
   async function emitAlert(alert: Eip7702Alert): Promise<void> {
     await saveEip7702Alert(alert);
     if (onAlert) onAlert(alert);
@@ -336,9 +367,9 @@ export function createDelegationWatcher(options: {
     for (const tx of block.transactions) {
       if (tx.type === 'eip7702' && tx.authorizationList) {
         // Per-transaction bookkeeping for P2/P4/P5.
-        const newAuths: { eoa: string; delegate: string }[] = [];
+        const newAuths: { eoa: string; delegate: string; chainId: bigint }[] = [];
         const newDelegatesInTx = new Set<string>();
-        const authsByEoa = new Map<string, { count: number; delegate: string }>();
+        const authsByEoa = new Map<string, { count: number; delegate: string; chainId: bigint }>();
 
         for (const auth of tx.authorizationList) {
           // Live viem data has NO `authority` field on authorization entries
@@ -356,6 +387,11 @@ export function createDelegationWatcher(options: {
             console.warn('[eip7702] Skipping malformed authorization in tx', tx.hash, err);
             continue;
           }
+          // chainId comes from the authorization tuple; missing means
+          // the watcher chain (mainnet, 1).
+          const authChainIdRaw = (auth as any)?.chainId;
+          const authChainId: bigint =
+            authChainIdRaw === undefined || authChainIdRaw === null ? 1n : BigInt(authChainIdRaw);
           // Sliding window: drop EOAs whose first delegation fell out
           // of the window. When nothing is left in the window the
           // delegate entry is dropped entirely, so firstSeenBlock
@@ -378,7 +414,7 @@ export function createDelegationWatcher(options: {
           if (isNewDelegate) {
             stats.firstSeenBlock = blockNumber;
             newDelegatesInTx.add(delegate);
-            newAuths.push({ eoa, delegate });
+            newAuths.push({ eoa, delegate, chainId: authChainId });
           }
           if (!stats.eoaMap.has(eoa)) stats.eoaMap.set(eoa, blockNumber);
           // "Recent" means first seen within windowBlocks of this block,
@@ -387,11 +423,10 @@ export function createDelegationWatcher(options: {
           const firstSeenRecently = blockNumber - (stats.firstSeenBlock ?? blockNumber) < windowBlocks;
           const massCount = stats.eoaMap.size;
           // chainId 0 means the authorization is valid on every chain.
-          const authChainId = (auth as any)?.chainId;
-          const chainAgnostic = authChainId === 0 || authChainId === 0n;
+          const chainAgnostic = authChainId === 0n;
           const delegateIsKnownGood = isKnownGoodDelegate(delegate);
 
-          const byEoa = authsByEoa.get(eoa) ?? { count: 0, delegate };
+          const byEoa = authsByEoa.get(eoa) ?? { count: 0, delegate, chainId: authChainId };
           byEoa.count += 1;
           authsByEoa.set(eoa, byEoa);
 
@@ -424,6 +459,7 @@ export function createDelegationWatcher(options: {
                 // Balance unavailable; level and reason already set.
               }
             }
+            const facts = await buildFacts({ delegate, chainId: authChainId, blockNumber });
             void emitAlert({
               id: singleId,
               level,
@@ -434,6 +470,7 @@ export function createDelegationWatcher(options: {
               txHash: tx.hash,
               blockNumber,
               createdAt: new Date().toISOString(),
+              facts,
             });
           }
 
@@ -461,6 +498,7 @@ export function createDelegationWatcher(options: {
                 txHash: null,
                 blockNumber,
                 createdAt: new Date().toISOString(),
+                facts: await buildFacts({ delegate, chainId: authChainId, blockNumber }),
               });
             }
           }
@@ -497,6 +535,7 @@ export function createDelegationWatcher(options: {
                 txHash: tx.hash,
                 blockNumber,
                 createdAt: new Date().toISOString(),
+                facts: await buildFacts({ delegate: info.delegate, chainId: info.chainId, blockNumber }),
               });
             }
           }
@@ -510,7 +549,7 @@ export function createDelegationWatcher(options: {
             if (typeof getReceipt === 'function') {
               const receipt = await getReceipt({ hash: tx.hash });
               const logs: any[] = receipt?.logs ?? [];
-              for (const { eoa } of newAuths) {
+              for (const { eoa, chainId } of newAuths) {
                 const paddedFrom = `0x${eoa.slice(2).padStart(64, '0')}`.toLowerCase();
                 const outflow = logs.some((l: any) => {
                   const topics: string[] = l.topics ?? [];
@@ -537,6 +576,11 @@ export function createDelegationWatcher(options: {
                       txHash: tx.hash,
                       blockNumber,
                       createdAt: new Date().toISOString(),
+                      facts: await buildFacts({
+                        delegate: newAuths.find((a) => a.eoa === eoa)?.delegate ?? '',
+                        chainId,
+                        blockNumber,
+                      }),
                     });
                   }
                 }

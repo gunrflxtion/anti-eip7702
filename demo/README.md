@@ -1,6 +1,6 @@
 # Demo: 50 authorizations, one EOA, one transaction
 
-This is the 60 second money shot. It replays the Binance October 2026
+This is the 60-second money shot. It replays the Binance October 2026
 pattern (P5) on a local Anvil chain: a single type-4 transaction carries
 50 sequential authorizations from one victim EOA to one freshly deployed
 sweeper. The watcher flags it as a CRITICAL mass-authorization alert
@@ -14,10 +14,9 @@ From the repo root:
 bash demo/anvil-50-auth.sh
 ```
 
-Requires Foundry (`anvil`, `cast`, `forge`), node, and `npm install`
-done once in the repo. Everything runs locally on port 8545 (Anvil)
+Requires Foundry (`anvil`, `cast`, `forge`), Node, and the repo dependencies installed once (`npm install`). Everything runs locally on port 8545 (Anvil)
 and 3003 (dashboard). No real funds anywhere. The keys are Anvil's
-public test keys (the well known test mnemonic), never real keys.
+public test keys (the well-known test mnemonic), never real keys.
 
 ## What you should see
 
