@@ -100,6 +100,16 @@ describe('eip7702Alert - base functions', () => {
       assert.strictEqual(result.delegated, true);
       assert.strictEqual(result.delegate, delegate);
     });
+    test('returns delegated=null when the code cannot be read, never false', async () => {
+      const client = createMockClient({
+        getBytecode: async () => {
+          throw new Error('RPC unavailable');
+        },
+      });
+      const result = await checkDelegation(client, VICTIM_EOA);
+      assert.strictEqual(result.delegated, null);
+      assert.strictEqual(result.delegate, null);
+    });
   });
 
   describe('assessDelegationLevel', () => {
@@ -1434,10 +1444,29 @@ describe('eip7702Alert - lane A fixes (sliding window, data-first amount, chainI
   });
 
   describe('KNOWN_GOOD_DELEGATES allowlist', () => {
-    test('allowlist holds the two verified smart-account delegates', () => {
-      assert.strictEqual(KNOWN_GOOD_DELEGATES.length, 2);
+    test('allowlist holds the five verified smart-account delegates', () => {
+      assert.strictEqual(KNOWN_GOOD_DELEGATES.length, 5);
       assert.ok(KNOWN_GOOD_DELEGATES.includes('0x7702cb554e6bFb442cb743A7dF23154544a7176C'));
       assert.ok(KNOWN_GOOD_DELEGATES.includes('0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B'));
+      assert.ok(KNOWN_GOOD_DELEGATES.includes('0x000000005c84F8Fd50b21CAC312528A64437030e'));
+      assert.ok(KNOWN_GOOD_DELEGATES.includes('0x000000009B1D0aF20D8C6d0A44e162d11F9b8f00'));
+      assert.ok(KNOWN_GOOD_DELEGATES.includes('0xd6CEDDe84be40893d153Be9d467CD6aD37875b28'));
+    });
+
+    test('a Calibur or Kernel delegation is verified and capped at LOW', () => {
+      // Before the allowlist was unified, Calibur and Kernel were only
+      // in the policy module, so the watcher scored them HIGH while the
+      // agent said ALLOW. Both must now agree.
+      const kernel = '0xd6CEDDe84be40893d153Be9d467CD6aD37875b28';
+      assert.strictEqual(isKnownGoodDelegate(kernel), true);
+      const result = assessDelegationLevel({
+        delegate: kernel,
+        massCount: 1,
+        firstSeenRecently: true,
+        massThreshold: 3,
+        delegateIsKnownGood: true,
+      });
+      assert.strictEqual(result.level, 'low');
     });
 
     test('isKnownGoodDelegate matches case-insensitively, rejects others', () => {

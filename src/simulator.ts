@@ -3,6 +3,7 @@ import {
   getAddress, isAddress, parseAbi, parseEther, zeroAddress, type Address, type PublicClient,
 } from 'viem';
 import type { SimResult } from './types.js';
+import { redactUrls } from './redact.js';
 
 const WETH = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2';
 const V2_FACTORY = '0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f';
@@ -165,7 +166,10 @@ export async function simulateTrade(
       throw error;
     }
   } catch (error) {
-    result.error = error instanceof Error ? error.message : String(error);
+    // The raw message can contain the RPC URL with its API key (viem
+    // includes it in failed-request errors). sim.error is stored in the
+    // audit and broadcast over the live feed, so strip URLs here.
+    result.error = redactUrls(error instanceof Error ? error.message : String(error));
   }
   return result;
 }

@@ -17,7 +17,7 @@ This project watches Ethereum mainnet live and raises an alert the moment a dang
 
 Router semantics: one agent is one policy profile, and the feed is chain-wide, so every policy evaluates every event. In the demo the same delegation is evaluated three different ways at once; that is the point of the demo. In real use you register your own wallet, and decisions by other agents about addresses that are not yours still show up because the feed is chain-wide. The dashboard groups decisions per agent. Filtering by address is out of scope for this build.
 
-`verification` is either `verified` or `unknown`, never a boolean and never `unverified`. It is `verified` only when the delegate address is on the known-good allowlist in `src/eip7702Alert.ts` (Base EIP7702Proxy, MetaMask DeleGator, Calibur, Kernel), each entry checked against a public deployment list and against `eth_getCode` on mainnet. Anything else is `unknown`, because without an Etherscan API key there is no other honest source of verification. A delegate on the denylist is a different case and is named as such.
+`verification` is either `verified` or `unknown`, never a boolean and never `unverified`. It is `verified` only when the delegate address is on the known-good allowlist in `src/eip7702Alert.ts` (Base EIP7702Proxy, MetaMask DeleGator, Calibur v1.1, Calibur v1.0, Kernel v3.3), each entry checked against a public deployment list and against `eth_getCode` on mainnet. Anything else is `unknown`, because without an Etherscan API key there is no other honest source of verification. A delegate on the denylist is a different case and is named as such.
 
 ### What the modes do not do
 
@@ -40,9 +40,11 @@ The explainer LLM only writes prose. Its wording can be imprecise, but the decis
 | P4 unguarded executor | a delegate exposes a generic execute function anyone can call | HIGH executor-exposure, CRITICAL if it runs as an admin |
 | P5 mass authorization | one tx carries many authorizations for one EOA to a new delegate | CRITICAL mass-authorization |
 | P7 future-deposit trap | delegation to a known sweeper contract, even on a zero-balance EOA | HIGH at detection time |
-| Honeypot detector | new Uniswap V2/V3 pools, static checks plus buy/sell simulation plus GoPlus | SAFE / RISKY / HONEYPOT, score 0-100 |
+| Honeypot detector | new Uniswap V2/V3 pools, static checks plus buy/sell simulation plus GoPlus | SAFE / RISKY / HONEYPOT / UNKNOWN, score 0-100 |
 
 P6 (the same authorization replayed on another chain) is a known follow-up. This build watches one chain only, so P6 is not covered yet.
+
+An audit with no signal at all (no contract data readable, no GoPlus record, no pool to test) returns verdict UNKNOWN, never SAFE. A check that cannot be read is reported as unknown, not as a pass.
 
 ## Why this exists
 
@@ -74,9 +76,9 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. The dashboard opens on the EIP-7702 alert tab; the honeypot detector lives under the "Bonus scanner" tab. The `.env` file only holds public RPC URLs and a port number. Never put a private key or seed phrase in it.
+Open http://localhost:3000. The dashboard opens on the EIP-7702 alert tab; the honeypot detector lives under the "Bonus scanner" tab. The `.env` file holds RPC URLs, a port number, and optional secrets: the dashboard token, the Telegram bot token, the Discord webhook URL, and the explainer API key. A paid RPC URL embeds its API key, so treat `.env` as sensitive: it is gitignored, never commit it, and never put a private key or seed phrase in it.
 
-The server binds to loopback (`127.0.0.1`) by default, so the dashboard and its POST endpoints are only reachable from the machine it runs on. If you expose it (`HOST=0.0.0.0`), set `DASHBOARD_TOKEN`: every `/api/*` POST then needs `Authorization: Bearer <token>`, and anything else gets a 401. GET endpoints stay open because they only read dashboard data.
+The server binds to loopback (`127.0.0.1`) by default, so it is only reachable over the network from the machine it runs on. That does not stop the browser on that machine: any website you visit can call the server, so POST endpoints also require a same-origin Origin (or a JSON Content-Type). If you expose it (`HOST=0.0.0.0`), set `DASHBOARD_TOKEN`: every `/api/*` POST then needs `Authorization: Bearer <token>`, and anything else gets a 401. GET endpoints stay open because they only read dashboard data.
 
 ## API
 
@@ -86,7 +88,7 @@ The server binds to loopback (`127.0.0.1`) by default, so the dashboard and its 
 - `POST /api/audit` with `{"address": "0x..."}` - audit one token on demand
 - `GET /api/events` - live feed (server-sent events). Audits arrive with no event field; EIP-7702 alerts arrive as a named `eip7702-alert` event.
 - `GET /api/eip7702-alerts?limit=50` - newest delegation alerts
-- `POST /api/check-delegation` with `{"address": "0x..."}` - check one address for delegation (read-only; saves nothing when the address is not delegated)
+- `POST /api/check-delegation` with `{"address": "0x..."}` - check one address for delegation (read-only; saves nothing when the address is not delegated; answers 502 when the account code cannot be read, instead of reporting the address as safe)
 - `GET /api/agents` - demo wallet agents and the last decision per agent (agents mode only)
 - `GET /api/agent-decisions?limit=50` - newest agent decisions (agents mode only)
 
@@ -129,7 +131,7 @@ WhatsApp is not in this build. The WhatsApp Business API needs a business accoun
 npm test
 ```
 
-143 tests: 140 run offline with mocked clients, and 3 live tests (analyzer and simulator) need network access to mainnet RPC and GoPlus, so they only run with `LIVE_TESTS=1`. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
+157 tests: 154 run offline with mocked clients, and 3 live tests (analyzer and simulator) need network access to mainnet RPC and GoPlus, so they only run with `LIVE_TESTS=1`. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
 
 ## License
 

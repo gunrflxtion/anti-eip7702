@@ -134,5 +134,20 @@ export function scoreAudit(
     verdict = scoreToVerdict(score);
   }
 
+  // No signal at all is UNKNOWN, never SAFE: an address we could not
+  // read (an EOA, or a token with no GoPlus data and no pool to test)
+  // must not be reported as safe. The on-chain reads all failed, there
+  // is no GoPlus record, and the simulation had no route to test.
+  const noSignal =
+    analysis.name === null &&
+    analysis.symbol === null &&
+    analysis.decimals === null &&
+    analysis.owner === null &&
+    analysis.goplus === null &&
+    (simulation === null || simulation.error === 'no liquidity pair found');
+  if (noSignal && verdict === 'SAFE') {
+    verdict = 'UNKNOWN';
+  }
+
   return { score, verdict, checks: allChecks };
 }

@@ -15,6 +15,7 @@ import { simulateTrade } from './simulator.js';
 import { scoreAudit } from './scorer.js';
 import type { Audit, Eip7702Alert, AlertLevel } from './types.js';
 import { checkDelegation, assessDelegationLevel, isKnownGoodDelegate } from './eip7702Alert.js';
+import { redactUrls } from './redact.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -41,6 +42,26 @@ const publicClient = createPublicClient({
 
 // In-flight map for concurrent on-demand audits
 const inFlight = new Map<string, Promise<Audit>>();
+
+// POST rate limit: a single global window, because on loopback every
+// client shares one IP. 60 POSTs per minute is far above what the
+// dashboard does (one on-demand audit takes seconds), and it bounds a
+// local client flooding the expensive endpoints. Only POSTs that passed
+// the CSRF gate and the token check consume budget.
+const POST_RATE_LIMIT = 60;
+const POST_RATE_WINDOW_MS = 60_000;
+let postWindowStart = Date.now();
+let postCount = 0;
+
+export function isPostRateLimited(): boolean {
+  const now = Date.now();
+  if (now - postWindowStart >= POST_RATE_WINDOW_MS) {
+    postWindowStart = now;
+    postCount = 0;
+  }
+  postCount += 1;
+  return postCount > POST_RATE_LIMIT;
+}
 
 // SSE clients set
 const sseClients = new Set<ServerResponse>();
@@ -199,7 +220,10 @@ async function handleSSE(req: IncomingMessage, res: ServerResponse): Promise<voi
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
-    'Access-Control-Allow-Origin': '*',
+    // No Access-Control-Allow-Origin here on purpose: the dashboard
+    // fetches this feed same-origin, and a wildcard would let any
+    // website the user visits read the live feed (including alerts
+    // and audit errors) from the user's own browser.
   });
 
   res.write(': connected\n\n');
@@ -311,7 +335,9 @@ async function handleOnDemandAudit(req: IncomingMessage, res: ServerResponse): P
     logRequest(req, 200);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown error';
-    sendJson(res, 502, { error: message });
+    // Upstream errors can contain the RPC URL with its API key; strip
+    // URLs before the text reaches a client.
+    sendJson(res, 502, { error: redactUrls(message) });
     logRequest(req, 502);
   } finally {
     if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
@@ -366,6 +392,15 @@ async function handleCheckDelegation(req: IncomingMessage, res: ServerResponse):
   try {
     // Call checkDelegation with the server's publicClient
     const result = await checkDelegation(publicClient, checksumAddress);
+
+    if (result.delegated === null) {
+      // The account code could not be read: the answer is unknown, not
+      // "not delegated". A 502 says so plainly instead of reporting the
+      // address as safe.
+      sendJson(res, 502, { error: 'could not read account code (RPC unavailable): delegation status unknown' });
+      logRequest(req, 502);
+      return;
+    }
 
     if (!result.delegated) {
       sendJson(res, 200, {
@@ -430,7 +465,9 @@ async function handleCheckDelegation(req: IncomingMessage, res: ServerResponse):
     logRequest(req, 200);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown error';
-    sendJson(res, 502, { error: message });
+    // Upstream errors can contain the RPC URL with its API key; strip
+    // URLs before the text reaches a client.
+    sendJson(res, 502, { error: redactUrls(message) });
     logRequest(req, 502);
   }
 }
@@ -482,6 +519,34 @@ export function isValidBearerToken(auth: string, token: string): boolean {
   const expectedBuf = Buffer.from(expected);
   if (authBuf.length !== expectedBuf.length) return false;
   return timingSafeEqual(authBuf, expectedBuf);
+}
+
+// CSRF gate for POSTs. The server binds loopback, but the user's own
+// browser runs on that machine, so any website they visit can POST to
+// it: loopback limits the network, not the browser origin. A same-origin
+// browser request carries an Origin (or Referer) that matches the
+// server's own host. A scripted client (curl, the dashboard fetch)
+// sends no Origin but sets Content-Type: application/json, which a
+// plain HTML form cannot send without a preflight the server never
+// answers. Either signal is enough; a form POST from a foreign site
+// has neither.
+export function isSafePostRequest(req: IncomingMessage): boolean {
+  const host = req.headers.host;
+  if (host) {
+    const expected = `http://${host}`;
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin === expected) return true;
+    const referer = req.headers.referer;
+    if (typeof referer === 'string') {
+      try {
+        if (new URL(referer).origin === expected) return true;
+      } catch {
+        // Fall through to the Content-Type check.
+      }
+    }
+  }
+  const contentType = req.headers['content-type'] ?? '';
+  return contentType.split(';')[0].trim().toLowerCase() === 'application/json';
 }
 
 function isValidPolicy(policy: unknown): policy is Policy {
@@ -735,11 +800,18 @@ async function handleRequestInner(req: IncomingMessage, res: ServerResponse): Pr
 
   // POST endpoints change state or spend resources (on-demand audits
   // cost RPC calls, agent registration rewrites policies, the
-  // explainer can spend LLM credits), so they need a shared secret
-  // when DASHBOARD_TOKEN is set. GET endpoints stay open: they only
-  // read dashboard data. When the token is unset, POSTs work as
-  // before, and the loopback bind above is what keeps them private.
+  // explainer can spend LLM credits), so they are CSRF-gated first
+  // (a foreign site must not be able to POST to them from the user's
+  // own browser) and need a shared secret when DASHBOARD_TOKEN is set.
+  // GET endpoints stay open: they only read dashboard data. When the
+  // token is unset, POSTs work as before, and the loopback bind above
+  // is what keeps them private from the network.
   if (req.method === 'POST' && url.startsWith('/api/')) {
+    if (!isSafePostRequest(req)) {
+      sendJson(res, 403, { error: 'forbidden: cross-origin POST rejected' });
+      logRequest(req, 403);
+      return;
+    }
     const token = process.env.DASHBOARD_TOKEN;
     if (token) {
       const auth = req.headers.authorization ?? '';
@@ -748,6 +820,11 @@ async function handleRequestInner(req: IncomingMessage, res: ServerResponse): Pr
         logRequest(req, 401);
         return;
       }
+    }
+    if (isPostRateLimited()) {
+      sendJson(res, 429, { error: 'too many requests: POST rate limit reached, try again in a minute' });
+      logRequest(req, 429);
+      return;
     }
   }
 

@@ -3,7 +3,7 @@ import type { AlertFacts } from './agents/types.js';
 // Every lane MUST import these types and match these shapes exactly.
 // Do not change this file without coordinator approval.
 
-export type Verdict = 'SAFE' | 'RISKY' | 'HONEYPOT';
+export type Verdict = 'SAFE' | 'RISKY' | 'HONEYPOT' | 'UNKNOWN';
 export type CheckStatus = 'pass' | 'warn' | 'fail' | 'unknown';
 
 export interface CheckResult {

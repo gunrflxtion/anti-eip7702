@@ -11,32 +11,20 @@ import type { Eip7702Alert } from '../types.js';
 export { KNOWN_SWEEPERS, isKnownSweeper } from '../eip7702Alert.js';
 import { isKnownSweeper } from '../eip7702Alert.js';
 
-// Known good EIP-7702 delegate targets. Every entry comes from the
-// vendor's own public deployment list and was verified on-chain with
-// eth_getCode on Ethereum mainnet (code returned, not 0x).
-// Safe is NOT in this list: there is no canonical Safe singleton
-// delegate address for EIP-7702 in any public source (the Safe path is
-// a per-account ERC-7579 Safe account, not one delegate address).
-// Coinbase Smart Wallet is NOT in this list either: its README forbids
-// direct delegation to its implementation.
-export const BASE_EIP7702_PROXY =
-  '0x7702cb554e6bFb442cb743A7dF23154544a7176C'; // Base EIP7702Proxy, base/eip-7702-proxy v1.0.0; eth_getCode mainnet about 3.3 KB
-export const METAMASK_DELEGATOR =
-  '0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B'; // MetaMask EIP7702StatelessDeleGatorImpl, MetaMask/delegation-framework v1.3.0; eth_getCode mainnet about 11 KB
-export const CALIBUR_V1_1 =
-  '0x000000005c84F8Fd50b21CAC312528A64437030e'; // Uniswap Calibur v1.1.0, Uniswap/calibur README and Candide docs; eth_getCode mainnet about 22 KB
-export const CALIBUR_V1_0 =
-  '0x000000009B1D0aF20D8C6d0A44e162d11F9b8f00'; // Uniswap Calibur v1.0.0, Uniswap/calibur README and ethereum.org Pectra guidelines; eth_getCode mainnet about 24.5 KB
-export const KERNEL_V3_3 =
-  '0xd6CEDDe84be40893d153Be9d467CD6aD37875b28'; // ZeroDev Kernel v3.3 implementation, ZeroDev SDK KernelVersionToAddressesMap; eth_getCode mainnet about 24.5 KB
-
-export const KNOWN_GOOD_DELEGATES: readonly string[] = [
+// The allowlist lives in eip7702Alert.ts: one list for the watcher and
+// the policy, so they can never disagree about what is allowlisted.
+// Safe and Coinbase Smart Wallet are NOT in it, for the reasons noted
+// there. The names are re-exported here so existing importers
+// (registry, tests) keep working.
+export {
   BASE_EIP7702_PROXY,
   METAMASK_DELEGATOR,
   CALIBUR_V1_1,
   CALIBUR_V1_0,
   KERNEL_V3_3,
-] as const;
+  KNOWN_GOOD_DELEGATES,
+  isKnownGoodDelegate,
+} from '../eip7702Alert.js';
 
 function sameAddress(a: string, b: string): boolean {
   try {
@@ -44,10 +32,6 @@ function sameAddress(a: string, b: string): boolean {
   } catch {
     return a.toLowerCase() === b.toLowerCase();
   }
-}
-
-export function isKnownGoodDelegate(address: string): boolean {
-  return KNOWN_GOOD_DELEGATES.some((d) => sameAddress(d, address));
 }
 
 function isSweeper(address: string): boolean {

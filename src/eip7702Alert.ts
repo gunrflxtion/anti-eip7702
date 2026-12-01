@@ -41,19 +41,45 @@ export function isKnownSweeper(address: string): boolean {
 }
 
 // Known good EIP-7702 delegate targets: audited smart-account
-// implementations that EOAs legitimately delegate to. Entries come ONLY
-// from the vendors own deployment lists, cross-checked with on-chain code
-// on Ethereum mainnet (eth_getCode via a public RPC, 1 Dec 2026).
+// implementations that EOAs legitimately delegate to. This list is the
+// single source of truth: the agents-mode policy imports it from here,
+// so the watcher and the policy can never disagree about what is
+// allowlisted. Entries come ONLY from the vendors' own deployment
+// lists, cross-checked with on-chain code on Ethereum mainnet
+// (eth_getCode via a public RPC, 1 Dec 2026).
 // A delegation to one of these is capped at LOW: mass-delegation counts,
 // new-delegate signals and chain-agnostic bumps do not apply.
+// Safe is NOT in this list: there is no canonical Safe singleton
+// delegate address for EIP-7702 in any public source (the Safe path is
+// a per-account ERC-7579 Safe account, not one delegate address).
+// Coinbase Smart Wallet is NOT in this list either: its README forbids
+// direct delegation to its implementation.
+export const BASE_EIP7702_PROXY =
+  '0x7702cb554e6bFb442cb743A7dF23154544a7176C'; // Base EIP7702Proxy, base/eip-7702-proxy v1.0.0; eth_getCode mainnet about 3.3 KB
+export const METAMASK_DELEGATOR =
+  '0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B'; // MetaMask EIP7702StatelessDeleGatorImpl, MetaMask/delegation-framework v1.3.0; eth_getCode mainnet about 11 KB
+export const CALIBUR_V1_1 =
+  '0x000000005c84F8Fd50b21CAC312528A64437030e'; // Uniswap Calibur v1.1.0, Uniswap/calibur README and Candide docs; eth_getCode mainnet about 22 KB
+export const CALIBUR_V1_0 =
+  '0x000000009B1D0aF20D8C6d0A44e162d11F9b8f00'; // Uniswap Calibur v1.0.0, Uniswap/calibur README and ethereum.org Pectra guidelines; eth_getCode mainnet about 24.5 KB
+export const KERNEL_V3_3 =
+  '0xd6CEDDe84be40893d153Be9d467CD6aD37875b28'; // ZeroDev Kernel v3.3 implementation, ZeroDev SDK KernelVersionToAddressesMap; eth_getCode mainnet about 24.5 KB
+
 export const KNOWN_GOOD_DELEGATES: readonly string[] = [
-  '0x7702cb554e6bFb442cb743A7dF23154544a7176C', // Base/Coinbase EIP7702Proxy (base/eip-7702-proxy v1.0.0; Etherscan mainnet verified as EIP7702Proxy)
-  '0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B', // MetaMask EIP7702StatelessDeleGatorImpl (MetaMask/delegation-framework v1.3.0; the EIP-7702 delegation target of an EOA)
+  BASE_EIP7702_PROXY,
+  METAMASK_DELEGATOR,
+  CALIBUR_V1_1,
+  CALIBUR_V1_0,
+  KERNEL_V3_3,
 ] as const;
 
 export function isKnownGoodDelegate(address: string): boolean {
-  const normalized = getAddress(address);
-  return KNOWN_GOOD_DELEGATES.some((d) => getAddress(d) === normalized);
+  try {
+    const normalized = getAddress(address);
+    return KNOWN_GOOD_DELEGATES.some((d) => getAddress(d) === normalized);
+  } catch {
+    return false;
+  }
 }
 
 export function isDelegatedCode(code: string | null | undefined): boolean {
@@ -74,14 +100,18 @@ export function parseDelegatedAddress(code: string): `0x${string}` | null {
 export async function checkDelegation(
   client: PublicClient,
   address: `0x${string}`
-): Promise<{ delegated: boolean; delegate: `0x${string}` | null; code: string | null }> {
+): Promise<{ delegated: boolean | null; delegate: `0x${string}` | null; code: string | null }> {
   try {
     const code = await client.getBytecode({ address });
     const delegated = isDelegatedCode(code);
     const delegate = delegated && code ? parseDelegatedAddress(code) : null;
     return { delegated, delegate, code: code ?? null };
   } catch {
-    return { delegated: false, delegate: null, code: null };
+    // The code could not be read (RPC down, timeout, rate limit): the
+    // answer is unknown, not "not delegated". Returning false here used
+    // to tell the user an address was safe exactly when the tool could
+    // not tell at all.
+    return { delegated: null, delegate: null, code: null };
   }
 }
 

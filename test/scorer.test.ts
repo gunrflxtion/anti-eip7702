@@ -73,6 +73,74 @@ describe('scorer', () => {
     assert.ok(result.score < 40);
   });
 
+  test('no signal at all => UNKNOWN, never SAFE', () => {
+    // An address we could not read at all (an EOA, or a token with no
+    // GoPlus record and no pool to test) must not be reported as safe.
+    // The pass checks below come from failed reads, not from evidence.
+    const analysis = makeAnalysis({
+      name: null,
+      symbol: null,
+      decimals: null,
+      owner: null,
+      goplus: null,
+      checks: [
+        makeCheck('goplus-honeypot', 'unknown', 50),
+        makeCheck('sell-tax', 'unknown', 30),
+        makeCheck('buy-tax', 'unknown', 15),
+        makeCheck('owner-mint', 'pass', 15),
+        makeCheck('owner-blacklist', 'pass', 15),
+        makeCheck('owner-pause', 'pass', 10),
+        makeCheck('proxy', 'pass', 10),
+        makeCheck('max-tx', 'unknown', 10),
+        makeCheck('holder-concentration', 'unknown', 10),
+      ],
+    });
+    const sim: SimResult = {
+      buyOk: false,
+      sellOk: false,
+      buyTaxPct: null,
+      sellTaxPct: null,
+      sellReverted: false,
+      buyAmountOut: null,
+      sellAmountOut: null,
+      error: 'no liquidity pair found',
+    };
+    const result = scoreAudit(analysis, sim);
+    assert.strictEqual(result.verdict, 'UNKNOWN');
+    assert.strictEqual(result.score, 0);
+  });
+
+  test('a readable contract with no GoPlus and no pool is still SAFE', () => {
+    // The bytecode reads are signal: the contract genuinely has no mint,
+    // pause or blacklist function. Only a total absence of signal is UNKNOWN.
+    const analysis = makeAnalysis({
+      goplus: null,
+      checks: [
+        makeCheck('goplus-honeypot', 'unknown', 50),
+        makeCheck('sell-tax', 'unknown', 30),
+        makeCheck('buy-tax', 'unknown', 15),
+        makeCheck('owner-mint', 'pass', 15),
+        makeCheck('owner-blacklist', 'pass', 15),
+        makeCheck('owner-pause', 'pass', 10),
+        makeCheck('proxy', 'pass', 10),
+        makeCheck('max-tx', 'unknown', 10),
+        makeCheck('holder-concentration', 'unknown', 10),
+      ],
+    });
+    const sim: SimResult = {
+      buyOk: false,
+      sellOk: false,
+      buyTaxPct: null,
+      sellTaxPct: null,
+      sellReverted: false,
+      buyAmountOut: null,
+      sellAmountOut: null,
+      error: 'no liquidity pair found',
+    };
+    const result = scoreAudit(analysis, sim);
+    assert.strictEqual(result.verdict, 'SAFE');
+  });
+
   test('sell revert => HONEYPOT 100', () => {
     const analysis = makeAnalysis({
       checks: [

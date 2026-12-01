@@ -424,6 +424,7 @@ h2 {
 .verdict-badge.safe { background: var(--safe-bg); color: var(--safe); }
 .verdict-badge.risky { background: var(--risky-bg); color: var(--risky); }
 .verdict-badge.honeypot { background: var(--honeypot-bg); color: var(--honeypot); }
+.verdict-badge.unknown { background: var(--bg); color: var(--text-muted); border: 1px solid var(--border); }
 
 .timestamp {
   font-size: 0.7rem;

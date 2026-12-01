@@ -195,3 +195,70 @@ describe('POST token gate', () => {
     assert.strictEqual(res.status, 400);
   });
 });
+
+describe('POST CSRF gate', () => {
+  let server: ReturnType<typeof createServer>;
+  let base: string;
+
+  beforeEach(async () => {
+    delete process.env.DASHBOARD_TOKEN;
+    server = createServer();
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    base = `http://127.0.0.1:${addr.port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  });
+
+  test('a foreign Origin with a form content type gets 403', async () => {
+    const res = await fetch(`${base}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', Origin: 'https://evil.example.com' },
+      body: '{}',
+    });
+    assert.strictEqual(res.status, 403);
+  });
+
+  test('no Origin and a form content type gets 403', async () => {
+    const res = await fetch(`${base}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: '{}',
+    });
+    assert.strictEqual(res.status, 403);
+  });
+
+  test('a matching Origin passes the gate even with a form content type', async () => {
+    const res = await fetch(`${base}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', Origin: base },
+      body: '{}',
+    });
+    // Reaches the handler: an empty body is a 400, not a 403.
+    assert.strictEqual(res.status, 400);
+  });
+
+  test('no Origin with a JSON content type passes the gate', async () => {
+    const res = await fetch(`${base}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.strictEqual(res.status, 400);
+  });
+
+  test('the SSE feed carries no Access-Control-Allow-Origin header', async () => {
+    const controller = new AbortController();
+    const res = await fetch(`${base}/api/events`, { signal: controller.signal });
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.headers.get('access-control-allow-origin'), null);
+    controller.abort();
+  });
+});
