@@ -174,9 +174,9 @@ function startPollingFallback() {
   if (isPolling) return;
   isPolling = true;
   pollTimer = setInterval(() => {
-    pollAudits();
-    pollAlerts();
-    pollAgentDecisions();
+    void pollAudits();
+    void pollAlerts();
+    void pollAgentDecisions();
   }, POLL_INTERVAL);
 }
 
@@ -617,10 +617,13 @@ function showDelegationResult(data) {
   // Add click-to-copy for copyable elements
   delegationResult.querySelectorAll('.copyable').forEach(el => {
     el.addEventListener('click', () => {
-      navigator.clipboard.writeText(el.dataset.full);
       const original = el.textContent;
-      el.textContent = 'Copied!';
-      setTimeout(() => { el.textContent = original; }, 1500);
+      navigator.clipboard.writeText(el.dataset.full).then(() => {
+        el.textContent = 'Copied!';
+        setTimeout(() => { el.textContent = original; }, 1500);
+      }).catch((err) => {
+        console.error('Copy failed:', err);
+      });
     });
     el.title = 'Click to copy';
   });
@@ -727,10 +730,13 @@ function populateAlertCard(card, alert) {
   // Add click-to-copy for copyable elements
   card.querySelectorAll('.copyable').forEach(el => {
     el.addEventListener('click', () => {
-      navigator.clipboard.writeText(el.dataset.full);
       const original = el.textContent;
-      el.textContent = 'Copied!';
-      setTimeout(() => { el.textContent = original; }, 1500);
+      navigator.clipboard.writeText(el.dataset.full).then(() => {
+        el.textContent = 'Copied!';
+        setTimeout(() => { el.textContent = original; }, 1500);
+      }).catch((err) => {
+        console.error('Copy failed:', err);
+      });
     });
     el.title = 'Click to copy';
   });
@@ -763,8 +769,8 @@ function setMode(next) {
   modeAgentsBtn.setAttribute('aria-pressed', String(agentsOn));
   agentsSection.hidden = !agentsOn;
   if (agentsOn) {
-    loadAgents();
-    loadAgentDecisions();
+    void loadAgents();
+    void loadAgentDecisions();
   }
 }
 
@@ -958,10 +964,13 @@ function sortDecisionsFeed() {
 function attachCopyHandlers(card) {
   card.querySelectorAll('.copyable').forEach(el => {
     el.addEventListener('click', () => {
-      navigator.clipboard.writeText(el.dataset.full);
       const original = el.textContent;
-      el.textContent = 'Copied!';
-      setTimeout(() => { el.textContent = original; }, 1500);
+      navigator.clipboard.writeText(el.dataset.full).then(() => {
+        el.textContent = 'Copied!';
+        setTimeout(() => { el.textContent = original; }, 1500);
+      }).catch((err) => {
+        console.error('Copy failed:', err);
+      });
     });
     el.title = 'Click to copy';
   });

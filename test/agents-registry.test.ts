@@ -105,7 +105,9 @@ describe('agents registry', () => {
   });
 
   test('recordDelegation and recordRevocation ignore unknown addresses', () => {
+    const before = listAgents().map((a) => a.address);
     recordDelegation('0x9999999999999999999999999999999999999999', KERNEL_V3_3);
     recordRevocation('0x9999999999999999999999999999999999999999');
+    assert.deepStrictEqual(listAgents().map((a) => a.address), before);
   });
 });

@@ -121,7 +121,7 @@ describe('notifyAll fan-out', () => {
   });
 
   test('an empty notifier list resolves at once', async () => {
-    await notifyAll([], SAMPLE_EVENT);
+    await assert.doesNotReject(() => notifyAll([], SAMPLE_EVENT));
   });
 });
 
