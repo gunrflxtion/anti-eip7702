@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { listAudits, getAudit, saveAudit, listEip7702Alerts, saveEip7702Alert, listAgentDecisions } from './store.js';
 import { listAgents, upsertAgent } from './agents/registry.js';
 import { explain } from './agents/explainer.js';
-import type { AgentDecision, Policy, WalletAgent } from './agents/types.js';
+import type { AgentDecision, AlertFacts, Policy, WalletAgent } from './agents/types.js';
 import { analyzeToken } from './analyzer.js';
 import { simulateTrade } from './simulator.js';
 import { scoreAudit } from './scorer.js';
@@ -590,9 +590,9 @@ async function handleExplain(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   const rawFacts = parsed?.facts as
-    | { chainId?: string | number | bigint; delegate?: string; bytecodeSize?: number; verified?: boolean; delegateAgeBlocks?: number | null }
+    | { chainId?: string | number | bigint; delegate?: string; bytecodeSize?: number; verification?: 'verified' | 'unknown'; delegateAgeBlocks?: number | null }
     | undefined;
-  let facts = undefined;
+  let facts: AlertFacts | undefined = undefined;
   if (rawFacts !== undefined && rawFacts !== null) {
     try {
       facts = {
@@ -602,7 +602,7 @@ async function handleExplain(req: IncomingMessage, res: ServerResponse): Promise
             : BigInt(rawFacts.chainId as string | number),
         delegate: String(rawFacts.delegate ?? ''),
         bytecodeSize: Number(rawFacts.bytecodeSize ?? 0),
-        verified: Boolean(rawFacts.verified),
+        verification: rawFacts.verification === 'verified' ? 'verified' : 'unknown',
         delegateAgeBlocks:
           rawFacts.delegateAgeBlocks === undefined
             ? null

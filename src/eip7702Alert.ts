@@ -348,7 +348,7 @@ export function createDelegationWatcher(options: {
       chainId: args.chainId,
       delegate: args.delegate,
       bytecodeSize: await getDelegateBytecodeSize(args.delegate),
-      verified: isKnownGoodDelegate(args.delegate),
+      verification: isKnownGoodDelegate(args.delegate) ? 'verified' : 'unknown',
       delegateAgeBlocks: firstSeenBlock === null ? null : args.blockNumber - firstSeenBlock,
     };
   }

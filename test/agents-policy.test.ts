@@ -13,7 +13,7 @@ function makePolicy(overrides: Partial<Policy> = {}): Policy {
   return {
     allowDelegates: [],
     denyChainIdZero: true,
-    denyUnverified: false,
+    denyUnverification: 'unknown',
     denyAllDelegation: false,
     defaultDecision: 'WARN',
     actionMap: { ALLOW: 'DISMISS', WARN: 'MONITOR', BLOCK: 'REVOKE' },
@@ -35,7 +35,7 @@ function makeFacts(overrides: Partial<AlertFacts> = {}): AlertFacts {
     chainId: 1n,
     delegate: UNKNOWN_DELEGATE,
     bytecodeSize: 5000,
-    verified: false,
+    verification: 'unknown',
     delegateAgeBlocks: 0,
     ...overrides,
   };
@@ -103,7 +103,7 @@ describe('evaluatePolicy', () => {
 
   test('rule 4 allowlisted allows a known good delegate', () => {
     const agent = makeAgent(makePolicy({ allowDelegates: [KERNEL_V3_3] }));
-    const alert = makeAlert({ delegate: KERNEL_V3_3 }, makeFacts({ delegate: KERNEL_V3_3, verified: true, bytecodeSize: 24500 }));
+    const alert = makeAlert({ delegate: KERNEL_V3_3 }, makeFacts({ delegate: KERNEL_V3_3, verification: 'verified', bytecodeSize: 24500 }));
     const d = evaluatePolicy(agent, alert);
     assert.strictEqual(d.decision, 'ALLOW');
     assert.deepStrictEqual(d.ruleIds, ['allowlisted']);
@@ -115,7 +115,7 @@ describe('evaluatePolicy', () => {
     const agent = makeAgent(makePolicy({ denyUnverified: true }));
     const alert = makeAlert(
       { delegate: SMALL_UNKNOWN_DELEGATE },
-      makeFacts({ delegate: SMALL_UNKNOWN_DELEGATE, verified: false, bytecodeSize: 800 }),
+      makeFacts({ delegate: SMALL_UNKNOWN_DELEGATE, verification: 'unknown', bytecodeSize: 800 }),
     );
     const d = evaluatePolicy(agent, alert);
     assert.strictEqual(d.decision, 'WARN');
@@ -128,7 +128,7 @@ describe('evaluatePolicy', () => {
     const agent = makeAgent(makePolicy({ denyUnverified: false }));
     const alert = makeAlert(
       { delegate: SMALL_UNKNOWN_DELEGATE },
-      makeFacts({ delegate: SMALL_UNKNOWN_DELEGATE, verified: false, bytecodeSize: 800 }),
+      makeFacts({ delegate: SMALL_UNKNOWN_DELEGATE, verification: 'unknown', bytecodeSize: 800 }),
     );
     const d = evaluatePolicy(agent, alert);
     assert.deepStrictEqual(d.ruleIds, ['default']);
@@ -138,12 +138,12 @@ describe('evaluatePolicy', () => {
     const agent = makeAgent(makePolicy({ denyUnverified: true }));
     const verified = evaluatePolicy(
       agent,
-      makeAlert({ delegate: SMALL_UNKNOWN_DELEGATE }, makeFacts({ delegate: SMALL_UNKNOWN_DELEGATE, verified: true, bytecodeSize: 800 })),
+      makeAlert({ delegate: SMALL_UNKNOWN_DELEGATE }, makeFacts({ delegate: SMALL_UNKNOWN_DELEGATE, verification: 'verified', bytecodeSize: 800 })),
     );
     assert.deepStrictEqual(verified.ruleIds, ['default']);
     const large = evaluatePolicy(
       agent,
-      makeAlert({ delegate: SMALL_UNKNOWN_DELEGATE }, makeFacts({ delegate: SMALL_UNKNOWN_DELEGATE, verified: false, bytecodeSize: 5000 })),
+      makeAlert({ delegate: SMALL_UNKNOWN_DELEGATE }, makeFacts({ delegate: SMALL_UNKNOWN_DELEGATE, verification: 'unknown', bytecodeSize: 5000 })),
     );
     assert.deepStrictEqual(large.ruleIds, ['default']);
   });
@@ -152,7 +152,7 @@ describe('evaluatePolicy', () => {
     const agent = makeAgent(makePolicy({ maxDelegateAgeBlocks: 100 }));
     const alert = makeAlert(
       {},
-      makeFacts({ verified: false, bytecodeSize: 5000, delegateAgeBlocks: 150 }),
+      makeFacts({ verification: 'unknown', bytecodeSize: 5000, delegateAgeBlocks: 150 }),
     );
     const d = evaluatePolicy(agent, alert);
     assert.strictEqual(d.decision, 'BLOCK');
@@ -162,7 +162,7 @@ describe('evaluatePolicy', () => {
 
   test('rule 6 is skipped when age is null, within limit, or verified', () => {
     const agent = makeAgent(makePolicy({ maxDelegateAgeBlocks: 100 }));
-    const base = { verified: false, bytecodeSize: 5000 };
+    const base = { verification: 'unknown', bytecodeSize: 5000 };
     assert.deepStrictEqual(
       evaluatePolicy(agent, makeAlert({}, makeFacts({ ...base, delegateAgeBlocks: null }))).ruleIds,
       ['default'],
@@ -172,7 +172,7 @@ describe('evaluatePolicy', () => {
       ['default'],
     );
     assert.deepStrictEqual(
-      evaluatePolicy(agent, makeAlert({}, makeFacts({ ...base, verified: true, delegateAgeBlocks: 150 }))).ruleIds,
+      evaluatePolicy(agent, makeAlert({}, makeFacts({ ...base, verification: 'verified', delegateAgeBlocks: 150 }))).ruleIds,
       ['default'],
     );
   });
@@ -220,7 +220,7 @@ describe('evaluatePolicy', () => {
     assert.strictEqual(agents.length, 3);
     const alert = makeAlert(
       { delegate: KERNEL_V3_3 },
-      makeFacts({ delegate: KERNEL_V3_3, chainId: 1n, verified: false, bytecodeSize: 24500, delegateAgeBlocks: 0 }),
+      makeFacts({ delegate: KERNEL_V3_3, chainId: 1n, verification: 'unknown', bytecodeSize: 24500, delegateAgeBlocks: 0 }),
     );
     const decisions = agents.map((a) => evaluatePolicy(a, alert));
     assert.deepStrictEqual(
@@ -244,7 +244,7 @@ describe('evaluatePolicy', () => {
     assert.ok(agentA.policy.allowDelegates.includes(CALIBUR_V1_1));
     const alert = makeAlert(
       { delegate: CALIBUR_V1_1 },
-      makeFacts({ delegate: CALIBUR_V1_1, chainId: 1n, verified: false, bytecodeSize: 22000, delegateAgeBlocks: 0 }),
+      makeFacts({ delegate: CALIBUR_V1_1, chainId: 1n, verification: 'unknown', bytecodeSize: 22000, delegateAgeBlocks: 0 }),
     );
     assert.strictEqual(evaluatePolicy(agentA, alert).decision, 'ALLOW');
   });

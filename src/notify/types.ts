@@ -8,6 +8,10 @@ export interface NotifyEvent {
   title: string;
   body: string;
   url?: string;
+  // Stable key for the cooldown: repeat events about the same delegate
+  // (or the same agent decision) share one key. Events without a key
+  // are never deduplicated.
+  key?: string;
 }
 
 export interface Notifier {

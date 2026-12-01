@@ -19,6 +19,41 @@ export type { Notifier, NotifyEvent } from './types.js';
 
 type FetchFn = typeof fetch;
 
+// Severity order for the minimum-level filter. Unknown levels rank 0,
+// so they are dropped as soon as any minimum above 'low' is set.
+const LEVEL_RANK: Record<string, number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+};
+
+export interface NotifyOptions {
+  // Events below this level are not sent. Default 'low' sends
+  // everything, which is the current behavior.
+  minLevel?: string;
+  // Repeat events with the same key inside this window are skipped.
+  // Default 0 disables the cooldown. CRITICAL events always bypass it.
+  cooldownMs?: number;
+}
+
+export function buildNotifyOptionsFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): NotifyOptions {
+  return {
+    minLevel: (env.NOTIFY_MIN_LEVEL ?? 'low').toLowerCase(),
+    cooldownMs: Number(env.NOTIFY_COOLDOWN_MS ?? 0) || 0,
+  };
+}
+
+// Last sent timestamp per event key, for the cooldown. Tests reset it
+// with clearNotifyCooldown().
+const lastSentByKey = new Map<string, number>();
+
+export function clearNotifyCooldown(): void {
+  lastSentByKey.clear();
+}
+
 export function buildNotifiersFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   fetchFn: FetchFn = fetch,
@@ -41,10 +76,26 @@ export function buildNotifiersFromEnv(
 // Send one event to every notifier. Each channel is tried on its
 // own: a failure is logged and the rest still go out. This never
 // throws, so callers can fire it without awaiting.
+// The minimum-level filter and the per-key cooldown apply before any
+// channel is tried: a filtered or cooled-down event sends nothing.
 export async function notifyAll(
   notifiers: Notifier[],
   event: NotifyEvent,
+  options: NotifyOptions = {},
 ): Promise<void> {
+  const level = event.level.toLowerCase();
+  const rank = LEVEL_RANK[level] ?? 0;
+  const minRank = LEVEL_RANK[(options.minLevel ?? 'low').toLowerCase()] ?? 1;
+  if (rank < minRank) return;
+
+  const cooldownMs = options.cooldownMs ?? 0;
+  if (cooldownMs > 0 && event.key && level !== 'critical') {
+    const now = Date.now();
+    const last = lastSentByKey.get(event.key);
+    if (last !== undefined && now - last < cooldownMs) return;
+    lastSentByKey.set(event.key, now);
+  }
+
   for (const notifier of notifiers) {
     try {
       await notifier.send(event);
@@ -69,6 +120,9 @@ export function alertToNotifyEvent(alert: Eip7702Alert): NotifyEvent {
     level: alert.level,
     title: `${alert.level.toUpperCase()} EIP-7702 ${alert.kind}`,
     body: lines.join('\n'),
+    // One key per delegate: repeat alerts about the same delegate
+    // inside the cooldown window send only once.
+    key: `alert:${alert.delegate.toLowerCase()}`,
   };
 }
 
@@ -84,5 +138,8 @@ export function decisionToNotifyEvent(decision: AgentDecision): NotifyEvent {
     level,
     title: `Agent ${shortAddress(decision.agentAddress)} decided ${decision.decision}: ${decision.action}`,
     body: [decision.headline, ...decision.reasons.slice(0, 2)].join('\n'),
+    // One key per agent and decision: repeat decisions by the same
+    // agent inside the cooldown window send only once.
+    key: `decision:${decision.agentAddress.toLowerCase()}:${decision.decision}`,
   };
 }

@@ -30,7 +30,11 @@ export interface AlertFacts {
   chainId: bigint;
   delegate: string;
   bytecodeSize: number;
-  verified: boolean;
+  // 'verified' only when the delegate is on the known-good allowlist.
+  // Anything else is 'unknown': the code never claims a delegate was
+  // checked and failed, because without an Etherscan API key there is
+  // no other honest source of verification.
+  verification: 'verified' | 'unknown';
   delegateAgeBlocks: number | null;
 }
 

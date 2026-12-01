@@ -44,8 +44,14 @@ export async function onAlert(alert: Eip7702Alert): Promise<AgentDecision[]> {
       }
       await saveAgentDecision(decision);
       broadcastAgentDecision(decision);
-      if (alert.kind === 'delegation') {
-        recordDelegation(agent.address, alert.delegate);
+      // Record the delegation in memory only when the delegating EOA
+      // is one of this agent's own wallets. Alerts are chain-wide:
+      // recording every stranger's delegation under the agent's
+      // address would fill its memory with delegations it never made.
+      // recordDelegation ignores unknown addresses, so a stranger's
+      // EOA is a no-op here.
+      if (alert.kind === 'delegation' && alert.eoa) {
+        recordDelegation(alert.eoa, alert.delegate);
       }
       decisions.push(decision);
     } catch (error) {

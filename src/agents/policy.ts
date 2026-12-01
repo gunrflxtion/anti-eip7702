@@ -108,27 +108,27 @@ export function evaluatePolicy(agent: WalletAgent, alert: Eip7702Alert): AgentDe
   } else if (
     facts &&
     policy.denyUnverified &&
-    !facts.verified &&
+    facts.verification !== 'verified' &&
     facts.bytecodeSize < UNVERIFIED_SMALL_BYTECODE_MAX
   ) {
     decision = 'WARN';
     ruleId = 'unverified-small';
-    headline = 'The delegate is unverified and its bytecode is small.';
+    headline = 'The delegate has unknown verification status and its bytecode is small.';
     reasons = [
-      `unverified-small: delegate ${delegate} is unverified and bytecodeSize ${facts.bytecodeSize} is under ${UNVERIFIED_SMALL_BYTECODE_MAX} bytes.`,
+      `unverified-small: delegate ${delegate} has unknown verification status and bytecodeSize ${facts.bytecodeSize} is under ${UNVERIFIED_SMALL_BYTECODE_MAX} bytes.`,
     ];
   } else if (
     facts &&
     policy.maxDelegateAgeBlocks !== undefined &&
     facts.delegateAgeBlocks !== null &&
     facts.delegateAgeBlocks > policy.maxDelegateAgeBlocks &&
-    !facts.verified
+    facts.verification !== 'verified'
   ) {
     decision = 'BLOCK';
     ruleId = 'old-unknown';
     headline = 'The delegate is old but still unknown.';
     reasons = [
-      `old-unknown: delegate ${delegate} is ${facts.delegateAgeBlocks} blocks old, over the ${policy.maxDelegateAgeBlocks} block limit, and still unverified.`,
+      `old-unknown: delegate ${delegate} is ${facts.delegateAgeBlocks} blocks old, over the ${policy.maxDelegateAgeBlocks} block limit, and still has unknown verification status.`,
     ];
   } else {
     decision = policy.defaultDecision;

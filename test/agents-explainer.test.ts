@@ -13,7 +13,7 @@ const KERNEL = '0xd6CEDDe84be40893d153Be9d467CD6aD37875b28';
 const BASE_POLICY: Policy = {
   allowDelegates: [],
   denyChainIdZero: true,
-  denyUnverified: false,
+  denyUnverification: 'unknown',
   denyAllDelegation: false,
   defaultDecision: 'WARN',
   actionMap: { ALLOW: 'DISMISS', WARN: 'MONITOR', BLOCK: 'REVOKE' },
@@ -41,7 +41,7 @@ function makeInput(overrides: Partial<ExplainInput> = {}): ExplainInput {
       chainId: 1n,
       delegate: KERNEL,
       bytecodeSize: 24468,
-      verified: true,
+      verification: 'verified',
       delegateAgeBlocks: 0,
     },
     agentAddress: '0x1111111111111111111111111111111111111111',

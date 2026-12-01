@@ -4,7 +4,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onAlert } from '../src/agents/router.js';
-import { getAgent } from '../src/agents/registry.js';
+import {
+  getAgent,
+  SEED_AGENT_A_ADDRESS,
+  SEED_AGENT_B_ADDRESS,
+  SEED_AGENT_C_ADDRESS,
+} from '../src/agents/registry.js';
+import { CALIBUR_V1_1 } from '../src/agents/policy.js';
 import { loadAgentDecisions } from '../src/store.js';
 import type { Eip7702Alert } from '../src/types.js';
 
@@ -48,7 +54,7 @@ describe('agents router', () => {
         chainId: 1n,
         delegate: KERNEL,
         bytecodeSize: 24468,
-        verified: true,
+        verification: 'verified',
         delegateAgeBlocks: 0,
       },
     } as unknown as Eip7702Alert;
@@ -69,7 +75,9 @@ describe('agents router', () => {
       assert.strictEqual(decision.source, 'fallback');
     }
 
-    // Decisions are persisted, and the delegation is recorded in memory.
+    // Decisions are persisted, but the delegation is NOT recorded in
+    // any agent's memory: the alert is about a stranger's EOA, not
+    // one of the agents' own wallets.
     const stored = (await loadAgentDecisions()).filter(
       (d) => d.address === EOA,
     );
@@ -78,11 +86,54 @@ describe('agents router', () => {
       const agent = getAgent(decision.agentAddress);
       assert.ok(agent, `agent ${decision.agentAddress} exists`);
       assert.ok(
-        agent.memory.delegations.some(
+        !agent.memory.delegations.some(
           (entry) =>
             entry.delegate.toLowerCase() === KERNEL.toLowerCase(),
         ),
-        'delegation recorded in agent memory',
+        'a stranger delegation is not recorded in agent memory',
+      );
+    }
+  });
+
+  test('a delegation by a seed agent wallet is recorded only in that agent memory', async () => {
+    const alert = {
+      id: 'tx:0xdef:0x111',
+      level: 'medium',
+      kind: 'delegation',
+      eoa: SEED_AGENT_A_ADDRESS,
+      delegate: CALIBUR_V1_1,
+      reason: 'EIP-7702 delegation to Calibur v1.1.0',
+      txHash: '0xdef',
+      blockNumber: 124,
+      createdAt: new Date().toISOString(),
+      facts: {
+        chainId: 1n,
+        delegate: CALIBUR_V1_1,
+        bytecodeSize: 24500,
+        verification: 'verified',
+        delegateAgeBlocks: 0,
+      },
+    } as unknown as Eip7702Alert;
+
+    const decisions = await onAlert(alert);
+    assert.strictEqual(decisions.length, 3);
+
+    const agentA = getAgent(SEED_AGENT_A_ADDRESS);
+    assert.ok(agentA, 'agent A exists');
+    assert.ok(
+      agentA.memory.delegations.some(
+        (entry) => entry.delegate.toLowerCase() === CALIBUR_V1_1.toLowerCase(),
+      ),
+      'agent A memory records its own delegation',
+    );
+    for (const other of [SEED_AGENT_B_ADDRESS, SEED_AGENT_C_ADDRESS]) {
+      const agent = getAgent(other);
+      assert.ok(agent, `agent ${other} exists`);
+      assert.ok(
+        !agent.memory.delegations.some(
+          (entry) => entry.delegate.toLowerCase() === CALIBUR_V1_1.toLowerCase(),
+        ),
+        'other agents do not record agent A delegation',
       );
     }
   });

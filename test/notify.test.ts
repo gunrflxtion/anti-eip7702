@@ -5,6 +5,8 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildNotifiersFromEnv,
+  buildNotifyOptionsFromEnv,
+  clearNotifyCooldown,
   notifyAll,
   alertToNotifyEvent,
   decisionToNotifyEvent,
@@ -122,6 +124,51 @@ describe('notifyAll fan-out', () => {
 
   test('an empty notifier list resolves at once', async () => {
     await assert.doesNotReject(() => notifyAll([], SAMPLE_EVENT));
+  });
+});
+
+describe('notifyAll level filter and cooldown', () => {
+  test('events below the minimum level are dropped', async () => {
+    const received: string[] = [];
+    const notifier: Notifier = {
+      name: 'ok',
+      send: async (event) => {
+        received.push(event.title);
+      },
+    };
+    const medium: NotifyEvent = { ...SAMPLE_EVENT, level: 'medium', title: 'MEDIUM test' };
+    await notifyAll([notifier], medium, { minLevel: 'high' });
+    assert.deepStrictEqual(received, []);
+    const critical: NotifyEvent = { ...SAMPLE_EVENT, level: 'critical', title: 'CRITICAL test' };
+    await notifyAll([notifier], critical, { minLevel: 'high' });
+    assert.deepStrictEqual(received, ['CRITICAL test']);
+  });
+
+  test('repeat events with the same key inside the cooldown send once, critical bypasses it', async () => {
+    clearNotifyCooldown();
+    const received: string[] = [];
+    const notifier: Notifier = {
+      name: 'ok',
+      send: async (event) => {
+        received.push(event.title);
+      },
+    };
+    const first: NotifyEvent = { ...SAMPLE_EVENT, level: 'high', title: 'HIGH test', key: 'alert:0xabc' };
+    await notifyAll([notifier], first, { cooldownMs: 60000 });
+    await notifyAll([notifier], first, { cooldownMs: 60000 });
+    assert.deepStrictEqual(received, ['HIGH test']);
+    const critical: NotifyEvent = { ...SAMPLE_EVENT, level: 'critical', title: 'CRITICAL test', key: 'alert:0xabc' };
+    await notifyAll([notifier], critical, { cooldownMs: 60000 });
+    assert.deepStrictEqual(received, ['HIGH test', 'CRITICAL test']);
+    clearNotifyCooldown();
+  });
+
+  test('buildNotifyOptionsFromEnv reads the level and cooldown', () => {
+    assert.deepStrictEqual(buildNotifyOptionsFromEnv({}), { minLevel: 'low', cooldownMs: 0 });
+    assert.deepStrictEqual(
+      buildNotifyOptionsFromEnv({ NOTIFY_MIN_LEVEL: 'HIGH', NOTIFY_COOLDOWN_MS: '600000' }),
+      { minLevel: 'high', cooldownMs: 600000 },
+    );
   });
 });
 

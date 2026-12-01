@@ -13,6 +13,7 @@ import { createDelegationWatcher } from './eip7702Alert.js';
 import { onAlert as routerOnAlert } from './agents/router.js';
 import {
   buildNotifiersFromEnv,
+  buildNotifyOptionsFromEnv,
   notifyAll,
   alertToNotifyEvent,
   decisionToNotifyEvent,
@@ -47,8 +48,9 @@ async function main(): Promise<void> {
   // webhook). The dashboard feed and the console log are always on;
   // these only activate when their env vars are set.
   const notifiers = buildNotifiersFromEnv();
+  const notifyOptions = buildNotifyOptionsFromEnv();
   console.log(
-    `[notify] active channels: ${notifiers.length > 0 ? notifiers.map((n) => n.name).join(', ') : 'dashboard + console only'}`,
+    `[notify] active channels: ${notifiers.length > 0 ? notifiers.map((n) => n.name).join(', ') : 'dashboard + console only'}, min level ${notifyOptions.minLevel ?? 'low'}${(notifyOptions.cooldownMs ?? 0) > 0 ? `, cooldown ${notifyOptions.cooldownMs}ms` : ''}`,
   );
 
   // Backfill a few recent pools so the feed is not empty at startup.
@@ -115,13 +117,13 @@ async function main(): Promise<void> {
       // One alert sends one notification, in both modes. The call is
       // fire-and-forget on purpose: a slow channel must never hold
       // up the watcher, and notifyAll never throws anyway.
-      void notifyAll(notifiers, alertToNotifyEvent(alert));
+      void notifyAll(notifiers, alertToNotifyEvent(alert), notifyOptions);
       if (MODE === 'agents') {
         routerOnAlert(alert)
           .then((decisions) => {
             // One decision sends one notification.
             for (const decision of decisions) {
-              void notifyAll(notifiers, decisionToNotifyEvent(decision));
+              void notifyAll(notifiers, decisionToNotifyEvent(decision), notifyOptions);
             }
           })
           .catch((error) => {

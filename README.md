@@ -17,7 +17,7 @@ This project watches Ethereum mainnet live and raises an alert the moment a dang
 
 Router semantics: one agent is one policy profile, and the feed is chain-wide, so every policy evaluates every event. In the demo the same delegation is evaluated three different ways at once; that is the point of the demo. In real use you register your own wallet, and decisions by other agents about addresses that are not yours still show up because the feed is chain-wide. The dashboard groups decisions per agent. Filtering by address is out of scope for this build.
 
-`verified` means only one thing: the delegate address is on the known-good allowlist in `src/eip7702Alert.ts` (Base EIP7702Proxy, MetaMask DeleGator, Calibur, Kernel), each entry checked against a public deployment list and against `eth_getCode` on mainnet. Anything else is written as "verification status unknown", not "unverified", because without an Etherscan API key there is no other honest source of verification. A delegate on the denylist is a different case and is named as such.
+`verification` is either `verified` or `unknown`, never a boolean and never `unverified`. It is `verified` only when the delegate address is on the known-good allowlist in `src/eip7702Alert.ts` (Base EIP7702Proxy, MetaMask DeleGator, Calibur, Kernel), each entry checked against a public deployment list and against `eth_getCode` on mainnet. Anything else is `unknown`, because without an Etherscan API key there is no other honest source of verification. A delegate on the denylist is a different case and is named as such.
 
 ### What the modes do not do
 
@@ -99,6 +99,8 @@ Optional channels only activate when their env vars are set. Put them in `.env`:
 - Generic webhook: `WEBHOOK_URL`. Any URL that accepts a JSON POST of the event (`kind`, `level`, `title`, `body`, optional `url`). This is also the bridge to other services: point it at a small receiver that forwards to email, Slack, or anything else that takes a JSON POST.
 
 Each channel is tried on its own with a 5 second timeout. One channel failing never stops the others and never stops the watcher. One alert sends one notification, and one agent decision sends one notification.
+
+Two knobs keep the channels quiet without losing anything important. `NOTIFY_MIN_LEVEL` (low, medium, high, critical; default low) drops every event below that level, so `NOTIFY_MIN_LEVEL=high` during a demo keeps LOW and MEDIUM noise out of Telegram and Discord. `NOTIFY_COOLDOWN_MS` (default 0, off) sends repeat events about the same delegate, or the same agent decision, only once per window; CRITICAL events always bypass the cooldown. The dashboard feed and the console log are not filtered: they always show everything.
 
 WhatsApp is not in this build. The WhatsApp Business API needs a business account, verification, and approved message templates, not just an API key. A small webhook receiver that forwards to WhatsApp is the honest next step, not a fake direct integration.
 
