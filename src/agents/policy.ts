@@ -88,23 +88,23 @@ export function evaluatePolicy(agent: WalletAgent, alert: Eip7702Alert): AgentDe
   if (policy.denyAllDelegation && alert.kind === 'delegation') {
     decision = 'BLOCK';
     ruleId = 'deny-all';
-    headline = 'Policy agent menolak semua delegasi.';
-    reasons = ['deny-all: policy denyAllDelegation aktif dan alert ini adalah delegasi.'];
+    headline = 'This policy blocks every delegation.';
+    reasons = ['deny-all: denyAllDelegation is on and this alert is a delegation.'];
   } else if (facts && facts.chainId === 0n && policy.denyChainIdZero) {
     decision = 'BLOCK';
     ruleId = 'chain-id-zero';
-    headline = 'Otorisasi chainId 0 berlaku di semua chain, ditolak policy.';
-    reasons = ['chain-id-zero: facts.chainId adalah 0 dan policy denyChainIdZero aktif.'];
+    headline = 'A chainId 0 authorization works on every chain, so this policy blocks it.';
+    reasons = ['chain-id-zero: facts.chainId is 0 and denyChainIdZero is on.'];
   } else if (isSweeper(delegate)) {
     decision = 'BLOCK';
     ruleId = 'known-sweeper';
-    headline = 'Delegate ada di denylist sweeper yang dikenal.';
-    reasons = [`known-sweeper: delegate ${delegate} ada di KNOWN_SWEEPERS.`];
+    headline = 'The delegate is on the known sweeper denylist.';
+    reasons = [`known-sweeper: delegate ${delegate} is in KNOWN_SWEEPERS.`];
   } else if (policy.allowDelegates.some((d) => sameAddress(d, delegate))) {
     decision = 'ALLOW';
     ruleId = 'allowlisted';
-    headline = 'Delegate ada di allowlist agent.';
-    reasons = [`allowlisted: delegate ${delegate} ada di policy.allowDelegates.`];
+    headline = "The delegate is on this agent's allowlist.";
+    reasons = [`allowlisted: delegate ${delegate} is in policy.allowDelegates.`];
   } else if (
     facts &&
     policy.denyUnverified &&
@@ -113,9 +113,9 @@ export function evaluatePolicy(agent: WalletAgent, alert: Eip7702Alert): AgentDe
   ) {
     decision = 'WARN';
     ruleId = 'unverified-small';
-    headline = 'Delegate belum terverifikasi dan bytecode-nya kecil.';
+    headline = 'The delegate is unverified and its bytecode is small.';
     reasons = [
-      `unverified-small: delegate ${delegate} belum terverifikasi dan bytecodeSize ${facts.bytecodeSize} di bawah ${UNVERIFIED_SMALL_BYTECODE_MAX} byte.`,
+      `unverified-small: delegate ${delegate} is unverified and bytecodeSize ${facts.bytecodeSize} is under ${UNVERIFIED_SMALL_BYTECODE_MAX} bytes.`,
     ];
   } else if (
     facts &&
@@ -126,17 +126,17 @@ export function evaluatePolicy(agent: WalletAgent, alert: Eip7702Alert): AgentDe
   ) {
     decision = 'BLOCK';
     ruleId = 'old-unknown';
-    headline = 'Delegate lama tapi tetap tidak dikenal.';
+    headline = 'The delegate is old but still unknown.';
     reasons = [
-      `old-unknown: delegate ${delegate} berumur ${facts.delegateAgeBlocks} block, di atas batas ${policy.maxDelegateAgeBlocks} block, dan belum terverifikasi.`,
+      `old-unknown: delegate ${delegate} is ${facts.delegateAgeBlocks} blocks old, over the ${policy.maxDelegateAgeBlocks} block limit, and still unverified.`,
     ];
   } else {
     decision = policy.defaultDecision;
     ruleId = 'default';
-    headline = 'Tidak ada rule yang cocok, pakai keputusan default policy.';
+    headline = 'No rule matched, so the policy default decision applies.';
     reasons = facts
-      ? [`default: tidak ada rule yang cocok, pakai defaultDecision ${policy.defaultDecision}.`]
-      : ['facts tidak tersedia'];
+      ? [`default: no rule matched, using defaultDecision ${policy.defaultDecision}.`]
+      : ['facts unavailable'];
   }
 
   return {

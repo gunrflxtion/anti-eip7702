@@ -26,7 +26,7 @@ function makeInput(overrides: Partial<ExplainInput> = {}): ExplainInput {
     kind: 'delegation',
     eoa: EOA,
     delegate: KERNEL,
-    reason: 'Delegasi ke kontrak yang tidak dikenal',
+    reason: 'Delegation to an unknown contract',
     txHash: null,
     blockNumber: 123,
     createdAt: new Date().toISOString(),
@@ -107,7 +107,7 @@ describe('agents explainer', () => {
     assert.strictEqual(result.confidence, 0.5);
     assert.strictEqual(result.decision, 'WARN');
     assert.strictEqual(result.action, 'MONITOR');
-    assert.strictEqual(result.headline, 'Delegasi ke kontrak yang tidak dikenal');
+    assert.strictEqual(result.headline, 'Delegation to an unknown contract');
     assert.deepStrictEqual(result.ruleIds, ['default']);
     assert.strictEqual(result.address, EOA);
   });
@@ -116,9 +116,9 @@ describe('agents explainer', () => {
     stub = await startStubServer({
       address: EOA,
       decision: 'WARN',
-      headline: 'Delegasi ini hanya dipantau.',
+      headline: 'This delegation is only monitored.',
       ruleIds: ['default'],
-      reasons: ['rule default memicu keputusan ini'],
+      reasons: ['rule default triggered this decision'],
       action: 'MONITOR',
       confidence: 0.7,
     });
@@ -127,7 +127,7 @@ describe('agents explainer', () => {
     assert.strictEqual(result.source, 'llm');
     assert.strictEqual(result.decision, 'WARN');
     assert.strictEqual(result.action, 'MONITOR');
-    assert.strictEqual(result.headline, 'Delegasi ini hanya dipantau.');
+    assert.strictEqual(result.headline, 'This delegation is only monitored.');
     assert.strictEqual(result.confidence, 0.7);
   });
 
@@ -135,9 +135,9 @@ describe('agents explainer', () => {
     stub = await startStubServer({
       address: EOA,
       decision: 'BLOCK',
-      headline: 'Delegasi ini diblokir.',
+      headline: 'This delegation is blocked.',
       ruleIds: ['default'],
-      reasons: ['rule default memicu keputusan ini'],
+      reasons: ['rule default triggered this decision'],
       action: 'REVOKE',
       confidence: 0.95,
     });
@@ -152,9 +152,9 @@ describe('agents explainer', () => {
     stub = await startStubServer({
       address: EOA,
       decision: 'WARN',
-      headline: 'Delegasi ini hanya dipantau.',
+      headline: 'This delegation is only monitored.',
       ruleIds: ['deny-all'],
-      reasons: ['rule deny-all memicu keputusan ini'],
+      reasons: ['rule deny-all triggered this decision'],
       action: 'MONITOR',
       confidence: 0.7,
     });
@@ -172,9 +172,9 @@ describe('agents explainer', () => {
     stub = await startStubServer({
       address: EOA,
       decision: 'BLOCK',
-      headline: 'Dana dipindah ke alamat aman.',
+      headline: 'Funds moved to a safe address.',
       ruleIds: ['deny-all'],
-      reasons: ['rule deny-all memicu keputusan ini'],
+      reasons: ['rule deny-all triggered this decision'],
       action: 'MOVE_FUNDS',
       confidence: 0.95,
     });

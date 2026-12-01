@@ -40,7 +40,7 @@ describe('agents router', () => {
       kind: 'delegation',
       eoa: EOA,
       delegate: KERNEL,
-      reason: 'Delegasi EIP-7702 ke Kernel v3.3',
+      reason: 'EIP-7702 delegation to Kernel v3.3',
       txHash: '0xabc',
       blockNumber: 123,
       createdAt: new Date().toISOString(),

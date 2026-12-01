@@ -36,7 +36,7 @@ function fallbackExplanation(input: ExplainInput): AgentDecision {
     decision: input.decision,
     headline: input.alert.reason,
     ruleIds: [...input.ruleIds],
-    reasons: input.ruleIds.map((ruleId) => `rule ${ruleId} memicu keputusan ini`),
+    reasons: input.ruleIds.map((ruleId) => `rule ${ruleId} triggered this decision`),
     action: input.policy.actionMap[input.decision],
     confidence: 0.5,
     source: 'fallback',

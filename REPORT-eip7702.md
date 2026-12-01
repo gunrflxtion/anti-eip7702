@@ -272,22 +272,22 @@ so the `server.ts` caller keeps working unchanged.
   and `src/server.ts` show as modified in `git status`, but those edits belong
   to the parallel lane, not this one.
 
-## Demo Anvil 50 otorisasi: bukti end-to-end (1 Des 2026)
+## Anvil demo, 50 authorizations: end-to-end evidence (1 Dec 2026)
 
-Skrip `demo/anvil-50-auth.sh` diuji end-to-end di VM (Foundry 1.9.0,
-Anvil chain 31337, watcher dari kode repo ini). Dua run berhasil penuh:
+The script `demo/anvil-50-auth.sh` was tested end-to-end on the VM (Foundry 1.9.0,
+Anvil chain 31337, watcher from this repo's code). Two runs completed fully:
 
 Run 1 (08:37 WIB): sweeper 0xc7b465abd29bc76f0ab4f904e869e8e6792ec3df,
 type-4 tx 0x85becb04586daca72da5d4f11f0c7d798efe380cd5293c46e6718932596f2cba,
-status 1. Alert CRITICAL mass-authorization tercatat 08:37:28Z.
+status 1. CRITICAL mass-authorization alert recorded at 08:37:28Z.
 
-Run 3 (08:40 WIB, setelah perbaikan skrip, dengan listener SSE
-terpasang selama demo): sweeper
+Run 3 (08:40 WIB, after the script fix, with the SSE listener
+attached during the demo): sweeper
 0x07980CEbdF795Bc8A540cd30F6044cB4BEC0f8ba, victim
 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266, type-4 tx
 0x050585ed7d40cb75306668a941acf95dab89b2805c434ed783dc2c9aefc894e7,
-status 1. Kode korban sesudah transaksi:
-0xef010007980cebdf795bc8a540cd30f6044cb4bec0f8ba. Alert yang muncul:
+status 1. Victim code after the transaction:
+0xef010007980cebdf795bc8a540cd30f6044cb4bec0f8ba. The alerts that appeared:
 
 ```json
 {
@@ -303,22 +303,22 @@ status 1. Kode korban sesudah transaksi:
 }
 ```
 
-Bukti SSE live: selama run 3, satu client curl terhubung ke
-`/api/events` sebelum transaksi dikirim. Stream itu menerima DUA frame
-`event: eip7702-alert` secara live, tanpa reload: alert `delegation`
-HIGH (08:40:01.189Z) lalu alert `mass-authorization` CRITICAL
-(08:40:01.374Z). Jadi broadcast alert lewat SSE terbukti jalan,
-bukan hanya tersimpan di API.
+Live SSE evidence: during run 3, one curl client connected to
+`/api/events` before the transaction was sent. That stream received TWO
+`event: eip7702-alert` frames live, with no reload: a HIGH `delegation`
+alert (08:40:01.189Z) then a CRITICAL `mass-authorization` alert
+(08:40:01.374Z). So SSE alert broadcast is proven to work live,
+not only stored in the API.
 
-Pelajaran dari run 2 (gagal, 08:39 WIB): versi pertama skrip mematikan
-server dengan membunuh proses `npx` saja, tapi child `node` tetap hidup
-dan menahan port 3003, sehingga run berikutnya menabrak server lama
-yang menunjuk ke Anvil yang sudah mati dan jatuh ke fallback mainnet
-(drpc 429). Skrip diperbaiki: server dan Anvil dijalankan dengan
-`setsid` dan dimatikan per process group, ada pengecekan port 3003
-sebelum mulai, dan `RPC_URL_FALLBACK` dipatok ke Anvil yang sama supaya
-watcher gagal cepat bila Anvil mati, bukan diam-diam memantau mainnet.
-Run 3 membuktikan perbaikan itu: tidak ada proses tersisa sesudah demo.
+Lesson from run 2 (failed, 08:39 WIB): the first version of the script stopped
+the server by killing only the `npx` process, but the child `node` process stayed alive
+and held port 3003, so the next run hit the old server
+pointing at the dead Anvil and fell back to mainnet
+(drpc 429). The script was fixed: the server and Anvil run under
+`setsid` and are stopped by process group, port 3003 is checked
+before starting, and `RPC_URL_FALLBACK` is pinned to the same Anvil so
+the watcher fails fast if Anvil dies, instead of silently watching mainnet.
+Run 3 proves the fix: no processes left after the demo.
 
 ## Agents mode: allowlist notes (1 Dec 2026, Lane C)
 

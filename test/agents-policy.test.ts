@@ -191,7 +191,7 @@ describe('evaluatePolicy', () => {
     assert.strictEqual(d.action, 'PAUSE_DEPOSITS');
   });
 
-  test('missing facts falls to defaultDecision with reason facts tidak tersedia', () => {
+  test('missing facts falls to defaultDecision with reason facts unavailable', () => {
     const agent = makeAgent(makePolicy());
     const alert = makeAlert({}, null);
     assert.strictEqual(alert.facts, undefined);
@@ -199,7 +199,7 @@ describe('evaluatePolicy', () => {
     assert.strictEqual(d.decision, 'WARN');
     assert.deepStrictEqual(d.ruleIds, ['default']);
     assert.strictEqual(d.confidence, 0.5);
-    assert.deepStrictEqual(d.reasons, ['facts tidak tersedia']);
+    assert.deepStrictEqual(d.reasons, ['facts unavailable']);
   });
 
   test('missing facts does not block rules that need no facts', () => {
