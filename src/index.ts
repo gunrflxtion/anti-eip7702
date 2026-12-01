@@ -8,7 +8,7 @@ import { mainnet } from 'viem/chains';
 import { loadEnv } from './env.js';
 import { startListener, fetchRecentPairs } from './listener.js';
 import { runAudit } from './engine.js';
-import { createServer, broadcast, broadcastAlert } from './server.js';
+import { createServer, broadcast, broadcastAlert, getListenHost } from './server.js';
 import { createDelegationWatcher } from './eip7702Alert.js';
 import { onAlert as routerOnAlert } from './agents/router.js';
 import {
@@ -40,7 +40,7 @@ const client = createPublicClient({
 
 async function main(): Promise<void> {
   const server = createServer();
-  server.listen(PORT, () => {
+  server.listen(PORT, getListenHost(), () => {
     console.log(`ANTI EIP-7702 dashboard: http://localhost:${PORT}`);
   });
 

@@ -19,6 +19,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const PORT = Number(process.env.PORT ?? 3000);
 
+// Listen host: loopback by default. An earlier version bound every
+// interface, which exposed the unauthenticated POST endpoints below
+// to the whole network. Set HOST=0.0.0.0 only behind a firewall or a
+// reverse proxy, and set DASHBOARD_TOKEN in that case.
+export function getListenHost(env: NodeJS.ProcessEnv = process.env): string {
+  const host = env.HOST?.trim();
+  return host ? host : '127.0.0.1';
+}
+
 loadEnv();
 
 const RPC_URL = process.env.RPC_URL ?? 'https://ethereum.publicnode.com';
@@ -641,6 +650,24 @@ async function handleExplain(req: IncomingMessage, res: ServerResponse): Promise
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', `http://localhost:${PORT}`).pathname;
 
+  // POST endpoints change state or spend resources (on-demand audits
+  // cost RPC calls, agent registration rewrites policies, the
+  // explainer can spend LLM credits), so they need a shared secret
+  // when DASHBOARD_TOKEN is set. GET endpoints stay open: they only
+  // read dashboard data. When the token is unset, POSTs work as
+  // before, and the loopback bind above is what keeps them private.
+  if (req.method === 'POST' && url.startsWith('/api/')) {
+    const token = process.env.DASHBOARD_TOKEN;
+    if (token) {
+      const auth = req.headers.authorization ?? '';
+      if (auth !== `Bearer ${token}`) {
+        sendJson(res, 401, { error: 'unauthorized: DASHBOARD_TOKEN required' });
+        logRequest(req, 401);
+        return;
+      }
+    }
+  }
+
   if (url === '/api/health' && req.method === 'GET') {
     await handleHealth(req, res);
     return;
@@ -712,7 +739,7 @@ export function createServer() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const server = createServer();
-  server.listen(PORT, () => {
+  server.listen(PORT, getListenHost(), () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 }

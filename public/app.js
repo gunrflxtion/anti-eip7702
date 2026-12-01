@@ -413,7 +413,7 @@ function populateDetails(card, audit) {
     const dt = document.createElement('dt');
     dt.textContent = check.label;
     const dd = document.createElement('dd');
-    dd.innerHTML = `<span class="check-status ${check.status}"></span>${check.detail}`;
+    dd.innerHTML = `<span class="check-status ${escapeHtml(check.status)}"></span>${escapeHtml(check.detail)}`;
     checksList.appendChild(dt);
     checksList.appendChild(dd);
   });
@@ -469,7 +469,7 @@ function addDetailRow(list, label, value, status = null) {
   dt.textContent = label;
   const dd = document.createElement('dd');
   if (status) {
-    dd.innerHTML = `<span class="check-status ${status}"></span>${value}`;
+    dd.innerHTML = `<span class="check-status ${escapeHtml(status)}"></span>${escapeHtml(value)}`;
   } else {
     dd.textContent = value;
   }
@@ -588,15 +588,15 @@ function showDelegationResult(data) {
       </div>
       <div class="result-row">
         <dt>Delegate Contract</dt>
-        <dd><code class="copyable" data-full="${delegate}">${formatAddress(delegate)}</code></dd>
+        <dd><code class="copyable" data-full="${escapeHtml(delegate)}">${escapeHtml(formatAddress(delegate))}</code></dd>
       </div>
       <div class="result-row">
         <dt>Alert Level</dt>
-        <dd><span class="level-badge ${levelClass}">${levelLabel}</span></dd>
+        <dd><span class="level-badge ${escapeHtml(levelClass)}">${escapeHtml(levelLabel)}</span></dd>
       </div>
       <div class="result-row">
         <dt>Reason</dt>
-        <dd>${reason}</dd>
+        <dd>${escapeHtml(reason)}</dd>
       </div>
     `;
   } else {
@@ -607,7 +607,7 @@ function showDelegationResult(data) {
       </div>
       <div class="result-row">
         <dt>Reason</dt>
-        <dd>${reason}</dd>
+        <dd>${escapeHtml(reason)}</dd>
       </div>
     `;
   }
@@ -701,7 +701,7 @@ function populateAlertCard(card, alert) {
   // EOA
   const eoaEl = card.querySelector('.alert-eoa');
   if (alert.eoa) {
-    eoaEl.innerHTML = `<code class="copyable" data-full="${alert.eoa}">${formatAddress(alert.eoa)}</code>`;
+    eoaEl.innerHTML = `<code class="copyable" data-full="${escapeHtml(alert.eoa)}">${escapeHtml(formatAddress(alert.eoa))}</code>`;
     eoaEl.dataset.full = alert.eoa;
   } else {
     eoaEl.textContent = 'N/A (aggregate)';
@@ -709,7 +709,7 @@ function populateAlertCard(card, alert) {
   
   // Delegate
   const delegateEl = card.querySelector('.alert-delegate');
-  delegateEl.innerHTML = `<code class="copyable" data-full="${alert.delegate}">${formatAddress(alert.delegate)}</code>`;
+  delegateEl.innerHTML = `<code class="copyable" data-full="${escapeHtml(alert.delegate)}">${escapeHtml(formatAddress(alert.delegate))}</code>`;
   delegateEl.dataset.full = alert.delegate;
   
   // Reason
@@ -851,7 +851,7 @@ function populateAgentCard(card, agent) {
   defaultEl.className = `alert-level-badge agent-default ${decisionBadgeClass(defaultDecision)}`;
 
   const addrEl = card.querySelector('.agent-address');
-  addrEl.innerHTML = `<code class="copyable" data-full="${agent.address}">${formatAddress(agent.address)}</code>`;
+  addrEl.innerHTML = `<code class="copyable" data-full="${escapeHtml(agent.address)}">${escapeHtml(formatAddress(agent.address))}</code>`;
   addrEl.dataset.full = agent.address;
 
   const policyEl = card.querySelector('.agent-policy');
@@ -935,12 +935,12 @@ function populateDecisionCard(card, decision) {
 
   const agentEl = card.querySelector('.decision-agent');
   agentEl.innerHTML = decision.agentAddress
-    ? `<code class="copyable" data-full="${decision.agentAddress}">${formatAddress(decision.agentAddress)}</code>`
+    ? `<code class="copyable" data-full="${escapeHtml(decision.agentAddress)}">${escapeHtml(formatAddress(decision.agentAddress))}</code>`
     : 'n/a';
 
   const eoaEl = card.querySelector('.decision-eoa');
   eoaEl.innerHTML = decision.address
-    ? `<code class="copyable" data-full="${decision.address}">${formatAddress(decision.address)}</code>`
+    ? `<code class="copyable" data-full="${escapeHtml(decision.address)}">${escapeHtml(formatAddress(decision.address))}</code>`
     : 'n/a';
 
   card.querySelector('.decision-headline').textContent = decision.headline || 'No headline';
@@ -977,6 +977,19 @@ function attachCopyHandlers(card) {
 }
 
 // Helpers
+// Escape text before it goes into innerHTML. Audit data comes from
+// on-chain contracts: a token can revert with any string, so a revert
+// reason or a token name must never reach the DOM unescaped. Every
+// ${...} inside an innerHTML template in this file goes through here.
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
 function formatAddress(addr) {
   if (!addr) return 'N/A';
   return `${addr.slice(0, 6)}...${addr.slice(-4)}`;

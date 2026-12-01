@@ -25,7 +25,7 @@ Engine mode watches and alerts. It does not judge whether a delegation is safe f
 
 Agents mode adds a judgment per wallet policy, but ALLOW, WARN, and BLOCK are labels, not on-chain effects. Nothing is revoked, paused, or moved. REVOKE, PAUSE_DEPOSITS, and MOVE_FUNDS are action names a policy allows, not transactions this code sends. No seed policy uses MOVE_FUNDS. The agent holds no private key and cannot sign anything.
 
-The three seed agents are demos with demo addresses, not your wallets. A custom agent lives only in the in-memory registry and is gone when the server restarts.
+The three seed agents are demos with demo addresses, not your wallets. A custom agent lives only in the in-memory registry and is gone when the server restarts. Agent memory only fills for a wallet that is actually registered here: the seed demo wallets never delegate on mainnet, so their memory stays empty in the live demo. That is the design, not a dead feature. Memory tracks the registered wallet's own delegations, and a stranger's delegation is never written into it.
 
 The explainer LLM only writes prose. Its wording can be imprecise, but the decision, the action, and the confidence always come from the deterministic engine. With no explainer URL configured, every explanation is the fallback template, which is the same decision in plainer words.
 
@@ -75,6 +75,8 @@ npm start
 ```
 
 Open http://localhost:3000. The dashboard opens on the EIP-7702 alert tab; the honeypot detector lives under the "Bonus scanner" tab. The `.env` file only holds public RPC URLs and a port number. Never put a private key or seed phrase in it.
+
+The server binds to loopback (`127.0.0.1`) by default, so the dashboard and its POST endpoints are only reachable from the machine it runs on. If you expose it (`HOST=0.0.0.0`), set `DASHBOARD_TOKEN`: every `/api/*` POST then needs `Authorization: Bearer <token>`, and anything else gets a 401. GET endpoints stay open because they only read dashboard data.
 
 ## API
 
@@ -127,7 +129,7 @@ WhatsApp is not in this build. The WhatsApp Business API needs a business accoun
 npm test
 ```
 
-117 tests, all with mocked clients, no live RPC. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
+129 tests, all with mocked clients, no live RPC. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
 
 ## License
 

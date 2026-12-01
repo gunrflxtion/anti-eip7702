@@ -353,9 +353,23 @@ export function createDelegationWatcher(options: {
     };
   }
 
+  // Alert emission must never kill the watcher: saving can fail
+  // (disk full, a corrupt alerts file) and the callback can throw,
+  // and every call site fires this without awaiting it. A rejection
+  // here would be unhandled and crash the whole process under Node's
+  // default unhandled-rejection behavior, so both steps are guarded
+  // and failures are only logged.
   async function emitAlert(alert: Eip7702Alert): Promise<void> {
-    await saveEip7702Alert(alert);
-    if (onAlert) onAlert(alert);
+    try {
+      await saveEip7702Alert(alert);
+    } catch (error) {
+      console.error('[eip7702] failed to save alert:', error);
+    }
+    try {
+      if (onAlert) onAlert(alert);
+    } catch (error) {
+      console.error('[eip7702] alert callback failed:', error);
+    }
   }
 
   async function processBlock(block: any): Promise<void> {

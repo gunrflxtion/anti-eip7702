@@ -304,6 +304,71 @@ describe('eip7702Alert - watcher integration tests', () => {
     assert.ok(massAlerts[0].reason.includes('mass-delegation'));
   });
 
+  test('watcher keeps running when saving an alert fails', async () => {
+    // Block the alerts file by turning it into a directory, so the
+    // JSON write inside saveEip7702Alert fails. emitAlert must log
+    // the failure and still deliver the alert to onAlert, not crash
+    // the watcher (and the process) with an unhandled rejection.
+    const { promises: fs } = await import('node:fs');
+    const path = (await import('node:path')).default;
+    const { fileURLToPath } = await import('node:url');
+    const DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
+    const ALERTS_FILE = path.join(DATA_DIR, 'eip7702-alerts.json');
+    try {
+      await fs.unlink(ALERTS_FILE);
+    } catch {}
+    await fs.mkdir(ALERTS_FILE, { recursive: true });
+    try {
+      const authStartBlock = 1000n;
+      const blocks = new Map<bigint, any>();
+      for (let i = 0; i < 3; i++) {
+        const eoa = `0x${(i + 1).toString(16).padStart(40, '0')}`;
+        blocks.set(authStartBlock + BigInt(i), {
+          number: authStartBlock + BigInt(i),
+          transactions: [
+            {
+              hash: `0x${(i + 1).toString(16).padStart(64, '0')}`,
+              type: 'eip7702',
+              from: eoa,
+              authorizationList: [{ authority: eoa, address: UNIVERSAL_ROUTER }],
+            },
+          ],
+        });
+      }
+      let tickCount = 0;
+      const client = createMockClient({
+        getBlockNumber: async () => {
+          tickCount++;
+          return tickCount === 1 ? 999n : authStartBlock + 2n;
+        },
+        getBlock: async ({ blockNumber: bn }) => blocks.get(bn) ?? { number: bn, transactions: [] },
+      });
+      const watcher = createDelegationWatcher({
+        client,
+        pollIntervalMs: 10,
+        windowBlocks: 100,
+        massThreshold: 3,
+        onAlert: (alert) => savedAlerts.push(alert),
+      });
+      watcher.start();
+      const deadline = Date.now() + 5000;
+      while (
+        savedAlerts.filter((a) => a.kind === 'mass-delegation').length < 1 &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      watcher.stop();
+      const mass = savedAlerts.filter((a) => a.kind === 'mass-delegation');
+      assert.strictEqual(mass.length, 1);
+    } finally {
+      await fs.rmdir(ALERTS_FILE);
+      try {
+        await fs.writeFile(ALERTS_FILE, '[]', 'utf8');
+      } catch {}
+    }
+  });
+
   test('watcher does not alert for normal EOA (no delegation)', async () => {
     const client = createMockClient({
       getBlockNumber: async () => 1001n,
