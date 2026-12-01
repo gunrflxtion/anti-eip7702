@@ -3,6 +3,7 @@ import { recoverAuthorizationAddress } from 'viem/utils';
 import type { Eip7702Alert, AlertLevel } from './types.js';
 import type { AlertFacts } from './agents/types.js';
 import { saveEip7702Alert } from './store.js';
+import { addBounded, setBounded } from './boundedSet.js';
 
 const DELEGATION_PREFIX = '0xef0100';
 
@@ -334,7 +335,7 @@ export function createDelegationWatcher(options: {
     try {
       const code = await client.getBytecode({ address: delegate as `0x${string}` });
       const size = code ? Math.max(0, (code.length - 2) / 2) : 0;
-      bytecodeSizeCache.set(key, size);
+      setBounded(bytecodeSizeCache, key, size);
       return size;
     } catch {
       return 0;
@@ -446,7 +447,7 @@ export function createDelegationWatcher(options: {
 
           const singleId = `tx:${tx.hash}:${eoa}`;
           if (!seenSingleAlerts.has(singleId)) {
-            seenSingleAlerts.add(singleId);
+            addBounded(seenSingleAlerts, singleId);
             let { level, reason } = assessDelegationLevel({
               delegate,
               massCount,
@@ -491,7 +492,7 @@ export function createDelegationWatcher(options: {
           if (massCount >= massThreshold) {
             const massId = `mass:${delegate}:${windowStartBlock}`;
             if (!seenMassAlerts.has(massId)) {
-              seenMassAlerts.add(massId);
+              addBounded(seenMassAlerts, massId);
               const { level, reason } = assessDelegationLevel({
                 delegate,
                 massCount,
@@ -538,7 +539,7 @@ export function createDelegationWatcher(options: {
           if (level === 'critical' || level === 'high') {
             const id = `massauth:${tx.hash}:${eoa}`;
             if (!seenMassAuthAlerts.has(id)) {
-              seenMassAuthAlerts.add(id);
+              addBounded(seenMassAuthAlerts, id);
               void emitAlert({
                 id,
                 level,
@@ -579,7 +580,7 @@ export function createDelegationWatcher(options: {
                 if (level === 'critical') {
                   const id = `batchphish:${tx.hash}:${eoa}`;
                   if (!seenBatchPhishAlerts.has(id)) {
-                    seenBatchPhishAlerts.add(id);
+                    addBounded(seenBatchPhishAlerts, id);
                     void emitAlert({
                       id,
                       level,
@@ -609,7 +610,7 @@ export function createDelegationWatcher(options: {
         // One getBytecode call per new delegate; checked once per delegate.
         for (const delegate of newDelegatesInTx) {
           if (seenExecutorChecked.has(delegate)) continue;
-          seenExecutorChecked.add(delegate);
+          addBounded(seenExecutorChecked, delegate);
           try {
             const code = await client.getBytecode({ address: delegate as `0x${string}` });
             if (hasGenericExecuteSelector(code)) {
@@ -660,7 +661,7 @@ export function createDelegationWatcher(options: {
       }
       for (const tracked of trackedEoas) {
         if (txTo === tracked.eoa) {
-          seenCallerEoaPairs.add(`${txFrom.toLowerCase()}:${tracked.eoa.toLowerCase()}`);
+          addBounded(seenCallerEoaPairs, `${txFrom.toLowerCase()}:${tracked.eoa.toLowerCase()}`);
         }
       }
     }
@@ -742,6 +743,12 @@ export function createDelegationWatcher(options: {
     }
   }
 
+  // After a long RPC outage the watcher would otherwise try to catch up
+  // on every missed block in one tick. Cap the work per tick; the next
+  // tick continues where this one stopped, so recovery is gradual
+  // instead of one long burst of getBlock calls.
+  const MAX_CATCHUP_BLOCKS = 100;
+
   async function tick(): Promise<void> {
     try {
       const head = await client.getBlockNumber({ cacheTime: 0 });
@@ -751,8 +758,11 @@ export function createDelegationWatcher(options: {
       }
       if (head <= lastProcessedBlock) return;
 
-      for (let bn = lastProcessedBlock + 1n; bn <= head; bn++) {
+      const startBlock = lastProcessedBlock + 1n;
+      let processedUpTo = lastProcessedBlock;
+      for (let bn = startBlock; bn <= head; bn++) {
         if (stopped) return;
+        if (bn - startBlock >= BigInt(MAX_CATCHUP_BLOCKS)) break;
         try {
           const block = await client.getBlock({ blockNumber: bn, includeTransactions: true });
           if (block) {
@@ -763,8 +773,9 @@ export function createDelegationWatcher(options: {
         } catch (err) {
           console.warn('[eip7702] Failed to fetch block', bn, err);
         }
+        processedUpTo = bn;
       }
-      lastProcessedBlock = head;
+      lastProcessedBlock = processedUpTo;
     } catch (err) {
       console.warn('[eip7702] Poll failed', err);
     }

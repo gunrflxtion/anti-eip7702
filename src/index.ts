@@ -29,7 +29,9 @@ const MODE = process.env.MODE === 'agents' ? 'agents' : 'engine';
 const RPC_URL = process.env.RPC_URL ?? 'https://ethereum.publicnode.com';
 const RPC_URL_FALLBACK = process.env.RPC_URL_FALLBACK ?? 'https://eth.drpc.org';
 const PORT = Number(process.env.PORT ?? 3000);
-const MIN_LIQUIDITY_USD = Number(process.env.MIN_LIQUIDITY_USD ?? 1000);
+const _minLiquidity = Number(process.env.MIN_LIQUIDITY_USD ?? 1000);
+const MIN_LIQUIDITY_USD =
+  Number.isFinite(_minLiquidity) && _minLiquidity >= 0 ? _minLiquidity : 1000;
 const BACKFILL_BLOCKS = 500n;
 const BACKFILL_MAX = 5;
 
@@ -40,6 +42,10 @@ const client = createPublicClient({
 
 async function main(): Promise<void> {
   const server = createServer();
+  server.on('error', (err) => {
+    console.error(`Failed to start server on port ${PORT}: ${err.message}`);
+    process.exit(1);
+  });
   server.listen(PORT, getListenHost(), () => {
     console.log(`ANTI EIP-7702 dashboard: http://localhost:${PORT}`);
   });
@@ -138,7 +144,13 @@ async function main(): Promise<void> {
     console.log('Shutting down...');
     stop();
     delegationWatcher.stop();
+    // server.close waits for established connections, and SSE
+    // connections never end on their own: with a dashboard tab open
+    // the process would hang here. Drop the live connections first,
+    // and force the exit after a short grace period either way.
+    server.closeAllConnections();
     server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

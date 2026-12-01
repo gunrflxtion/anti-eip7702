@@ -140,6 +140,15 @@ async function checkBytecodeCapabilities(client: PublicClient, address: `0x${str
 async function fetchGoPlus(address: `0x${string}`): Promise<GoPlusResult | null> {
   const url = `${GOPLUS_API}/token_security/1?contract_addresses=${address.toLowerCase()}`;
 
+  // GoPlus values arrive as strings; an unparseable one (for example
+  // sell_tax: "not-a-number") used to become NaN, and NaN then read as a
+  // PASS in buildChecks (NaN is not null, and NaN >= 50 is false). A
+  // value that cannot be parsed is unknown, never a pass.
+  const finiteNumber = (value: unknown): number | null => {
+    const n = typeof value === 'string' ? parseFloat(value) : Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
+
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const controller = new AbortController();
@@ -161,15 +170,16 @@ async function fetchGoPlus(address: `0x${string}`): Promise<GoPlusResult | null>
 
       if (!tokenData) return null;
 
+      const ownerPct = finiteNumber(tokenData.owner_percent);
       return {
         isHoneypot: tokenData.is_honeypot === '1' || tokenData.is_honeypot === true,
-        buyTax: tokenData.buy_tax ? parseFloat(tokenData.buy_tax) : null,
-        sellTax: tokenData.sell_tax ? parseFloat(tokenData.sell_tax) : null,
+        buyTax: finiteNumber(tokenData.buy_tax),
+        sellTax: finiteNumber(tokenData.sell_tax),
         cannotBuy: tokenData.cannot_buy === '1' || tokenData.cannot_buy === true,
         cannotSellAll: tokenData.cannot_sell_all === '1' || tokenData.cannot_sell_all === true,
         ownerAddress: tokenData.owner_address ? getAddress(tokenData.owner_address) : null,
-        holderCount: tokenData.holder_count ? parseInt(tokenData.holder_count) : null,
-        ownerPercent: tokenData.owner_percent ? parseFloat(tokenData.owner_percent) * 100 : null,
+        holderCount: finiteNumber(tokenData.holder_count),
+        ownerPercent: ownerPct === null ? null : ownerPct * 100,
         raw: tokenData,
       };
     } catch {

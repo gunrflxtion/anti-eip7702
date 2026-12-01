@@ -129,7 +129,7 @@ WhatsApp is not in this build. The WhatsApp Business API needs a business accoun
 npm test
 ```
 
-133 tests, all with mocked clients, no live RPC. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
+143 tests: 140 run offline with mocked clients, and 3 live tests (analyzer and simulator) need network access to mainnet RPC and GoPlus, so they only run with `LIVE_TESTS=1`. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
 
 ## License
 

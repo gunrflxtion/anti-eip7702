@@ -74,3 +74,17 @@ describe('escapeHtml', () => {
     }
   });
 });
+
+describe('dashboard token (A-01)', () => {
+  test('both POST endpoints send the stored token as an Authorization header', async () => {
+    const source = await fs.readFile(APP_JS, 'utf8');
+    // The two POST fetches must spread authHeaders() into their headers,
+    // otherwise a server with DASHBOARD_TOKEN set answers 401 to the
+    // dashboard's own forms.
+    const posts = source.match(/headers: \{ 'Content-Type': 'application\/json', \.\.\.authHeaders\(\) \}/g);
+    assert.ok(posts, 'no POST fetch spreads authHeaders()');
+    assert.strictEqual(posts.length, 2, `expected 2 POST fetches with authHeaders(), got ${posts.length}`);
+    assert.ok(source.includes('Authorization: `Bearer ${token}`'), 'authHeaders() must build a Bearer header');
+    assert.ok(source.includes("sessionStorage.getItem('dashboardToken')"), 'token must be read from sessionStorage');
+  });
+});

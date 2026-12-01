@@ -40,6 +40,39 @@ const decisionsList = document.getElementById('agentDecisions');
 const decisionsEmptyState = document.getElementById('decisionsEmptyState');
 const agentTemplate = document.getElementById('agentCardTemplate');
 const decisionTemplate = document.getElementById('decisionCardTemplate');
+const tokenInput = document.getElementById('tokenInput');
+
+// Dashboard token: only needed when the server sets DASHBOARD_TOKEN.
+// Stored in sessionStorage (this tab only) and sent as the Authorization
+// header on the two POST endpoints below. Before this field existed, a
+// token on the server broke the dashboard's own forms with a bare 401,
+// because the page sent no Authorization header at all.
+function dashboardToken() {
+  try {
+    return sessionStorage.getItem('dashboardToken') ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function authHeaders() {
+  const token = dashboardToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function setupTokenField() {
+  if (!tokenInput) return;
+  tokenInput.value = dashboardToken();
+  tokenInput.addEventListener('change', () => {
+    const value = tokenInput.value.trim();
+    try {
+      if (value) sessionStorage.setItem('dashboardToken', value);
+      else sessionStorage.removeItem('dashboardToken');
+    } catch {
+      // Storage unavailable; the token just won't persist.
+    }
+  });
+}
 
 let sse = null;
 let pollTimer = null;
@@ -53,6 +86,7 @@ let isPolling = false;
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
   setupTabs();
+  setupTokenField();
   loadInitialAudits();
   loadInitialAlerts();
   connectSSE();
@@ -264,13 +298,16 @@ async function runOnDemandAudit(address) {
   try {
     const res = await fetch(`${API_BASE}/audit`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ address }),
     });
     
     const data = await res.json();
     
     if (!res.ok) {
+      if (res.status === 401) {
+        throw new Error('This server requires a dashboard token. Enter it in the "Dashboard token" field at the top, then try again.');
+      }
       throw new Error(data.error || `Request failed: ${res.status}`);
     }
     
@@ -511,13 +548,16 @@ async function runDelegationCheck(address) {
   try {
     const res = await fetch(`${API_BASE}/check-delegation`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ address }),
     });
     
     const data = await res.json();
     
     if (!res.ok) {
+      if (res.status === 401) {
+        throw new Error('This server requires a dashboard token. Enter it in the "Dashboard token" field at the top, then try again.');
+      }
       throw new Error(data.error || `Request failed: ${res.status}`);
     }
     

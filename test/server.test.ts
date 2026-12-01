@@ -2,6 +2,7 @@
 // token gate. Spins up a real server on an ephemeral port; no RPC.
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { createServer, getListenHost, isValidBearerToken } from '../src/server.js';
 
 describe('isValidBearerToken', () => {
@@ -31,6 +32,7 @@ describe('POST token gate', () => {
   let savedToken: string | undefined;
   let server: ReturnType<typeof createServer>;
   let base: string;
+  let port: number;
 
   beforeEach(async () => {
     savedToken = process.env.DASHBOARD_TOKEN;
@@ -40,6 +42,7 @@ describe('POST token gate', () => {
     });
     const addr = server.address();
     assert.ok(addr && typeof addr === 'object');
+    port = addr.port;
     base = `http://127.0.0.1:${addr.port}`;
   });
 
@@ -98,5 +101,97 @@ describe('POST token gate', () => {
       body: 'x'.repeat(1_000_001),
     });
     assert.strictEqual(res.status, 413);
+  });
+
+  test('a malformed absolute-form request target gets 400 and the server survives', async () => {
+    delete process.env.DASHBOARD_TOKEN;
+    // A raw absolute-form target with an invalid port: new URL throws on
+    // it, and before the A-00 fix that uncaught throw killed the server.
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        { host: '127.0.0.1', port, path: 'http://localhost:99999/', method: 'GET' },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.strictEqual(status, 400);
+    // The server is still alive and serving.
+    const health = await fetch(`${base}/api/health`);
+    assert.strictEqual(health.status, 200);
+  });
+
+  test('upsert rejects a malformed memory entry and accepts a valid one', async () => {
+    delete process.env.DASHBOARD_TOKEN;
+    const agentBody = {
+      address: '0x4444444444444444444444444444444444444444',
+      owner: 'personal',
+      policy: {
+        allowDelegates: [],
+        denyChainIdZero: true,
+        denyUnverified: false,
+        denyAllDelegation: false,
+        defaultDecision: 'WARN',
+        actionMap: { ALLOW: 'DISMISS', WARN: 'MONITOR', BLOCK: 'REVOKE' },
+      },
+    };
+    const badDelegation = await fetch(`${base}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...agentBody,
+        memory: { delegations: [{ delegate: null, blockNumber: null }], revoked: [], keyCompromised: false },
+      }),
+    });
+    assert.strictEqual(badDelegation.status, 400);
+    const badRevoked = await fetch(`${base}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...agentBody,
+        memory: { delegations: [], revoked: ['not-an-address'], keyCompromised: false },
+      }),
+    });
+    assert.strictEqual(badRevoked.status, 400);
+    const good = await fetch(`${base}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...agentBody,
+        memory: { delegations: [], revoked: [], keyCompromised: false },
+      }),
+    });
+    assert.strictEqual(good.status, 200);
+  });
+
+  test('explain rejects a malformed memory entry', async () => {
+    delete process.env.DASHBOARD_TOKEN;
+    const res = await fetch(`${base}/api/explain`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        alert: {
+          id: 'x', level: 'high', kind: 'delegation',
+          eoa: '0x1111111111111111111111111111111111111111',
+          delegate: '0xd6CEDDe84be40893d153Be9d467CD6aD37875b28',
+          reason: 'test', txHash: null, blockNumber: 1,
+          createdAt: new Date().toISOString(),
+        },
+        decision: 'WARN',
+        policy: {
+          allowDelegates: [],
+          denyChainIdZero: true,
+          denyUnverified: false,
+          denyAllDelegation: false,
+          defaultDecision: 'WARN',
+          actionMap: { ALLOW: 'DISMISS', WARN: 'MONITOR', BLOCK: 'REVOKE' },
+        },
+        memory: { delegations: [{ delegate: null, blockNumber: null }], revoked: [], keyCompromised: false },
+      }),
+    });
+    assert.strictEqual(res.status, 400);
   });
 });

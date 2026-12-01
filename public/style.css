@@ -214,6 +214,27 @@ h2 {
 .input-group input::placeholder { color: var(--text-dim); }
 .input-group input:invalid:not(:placeholder-shown) { border-color: var(--honeypot); }
 
+/* Dashboard token field in the header: only used when the server sets
+   DASHBOARD_TOKEN. Same look as the form inputs, compact for the header. */
+.token-input {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--text);
+  width: 200px;
+}
+
+.token-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.2);
+}
+
+.token-input::placeholder { color: var(--text-dim); }
+
 .input-hint {
   font-size: 0.7rem;
   color: var(--text-dim);

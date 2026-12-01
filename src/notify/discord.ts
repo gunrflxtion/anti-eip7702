@@ -27,7 +27,10 @@ export function createDiscordNotifier(
         const response = await fetchFn(webhookUrl, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ content }),
+          // allowed_mentions: {parse: []} suppresses @everyone/@here.
+          // Headlines and reasons can come from the LLM explainer, so a
+          // compromised explainer must not be able to ping the channel.
+          body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
           signal: controller.signal,
         });
         if (!response.ok) {

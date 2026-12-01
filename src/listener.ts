@@ -1,4 +1,5 @@
 import { formatUnits, parseAbi, parseAbiItem, type Address, type PublicClient } from 'viem';
+import { addBounded } from './boundedSet.js';
 import type { NewTokenEvent } from './types.js';
 
 const V2_FACTORY = '0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f';
@@ -164,7 +165,7 @@ export function startListener(opts: {
           if (event.liquidityUsd !== null && event.liquidityUsd < opts.minLiquidityUsd) continue;
           try {
             await opts.onToken(event);
-            seen.add(key);
+            addBounded(seen, key);
           } catch (error) {
             console.warn('[listener] Token callback failed', key, error);
           }

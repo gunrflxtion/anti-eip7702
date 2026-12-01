@@ -14,7 +14,9 @@ const client = createPublicClient({
   transport: http(process.env.RPC_URL ?? 'https://ethereum.publicnode.com'),
 });
 
-describe('analyzer (live)', { timeout: 30000 }, () => {
+// Live tests: need network access to mainnet RPC and GoPlus. Skipped by
+// default; run with LIVE_TESTS=1.
+describe('analyzer (live)', { timeout: 30000, skip: !process.env.LIVE_TESTS }, () => {
   test('analyzeToken on USDC returns expected metadata and non-empty checks', async () => {
     const result = await analyzeToken(client, USDC);
 
@@ -55,5 +57,43 @@ describe('analyzer (live)', { timeout: 30000 }, () => {
     assert.ok(check, 'holder-concentration check present');
     assert.strictEqual(check.status, 'fail');
     assert.ok(result.goplus !== null, 'GoPlus data present for CRD');
+  });
+});
+
+describe('analyzer (mocked)', () => {
+  test('an unparseable GoPlus sell_tax reads as unknown, not pass', async () => {
+    const originalFetch = globalThis.fetch;
+    const fakeClient: any = {
+      readContract: async () => {
+        throw new Error('no on-chain data');
+      },
+      getStorageAt: async () => '0x' + '00'.repeat(32),
+      getBytecode: async () => '0x',
+    };
+    (globalThis as any).fetch = async (_url: string) => ({
+      ok: true,
+      json: async () => ({
+        result: {
+          [USDC.toLowerCase()]: {
+            is_honeypot: '0',
+            cannot_sell_all: '0',
+            buy_tax: '5',
+            sell_tax: 'not-a-number',
+            owner_address: '0x0000000000000000000000000000000000000000',
+            holder_count: '100',
+            owner_percent: '0.01',
+          },
+        },
+      }),
+    });
+    try {
+      const result = await analyzeToken(fakeClient, USDC as `0x${string}`);
+      assert.strictEqual(result.goplus?.sellTax, null);
+      const sellTax = result.checks.find((c) => c.id === 'sell-tax');
+      assert.ok(sellTax, 'sell-tax check present');
+      assert.strictEqual(sellTax.status, 'unknown');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

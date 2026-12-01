@@ -167,8 +167,9 @@ async function handleHealth(req: IncomingMessage, res: ServerResponse): Promise<
 
 async function handleListAudits(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '', `http://localhost:${PORT}`);
-  const limit = Number(url.searchParams.get('limit') ?? 50);
-  const audits = await listAudits(Math.min(limit, 500));
+  const limitParam = Number(url.searchParams.get('limit') ?? 50);
+  const limit = Number.isFinite(limitParam) ? Math.max(1, Math.min(limitParam, 500)) : 50;
+  const audits = await listAudits(limit);
   sendJson(res, 200, audits);
   logRequest(req, 200);
 }
@@ -253,6 +254,17 @@ async function handleOnDemandAudit(req: IncomingMessage, res: ServerResponse): P
     }
   }
 
+  // Cap concurrent on-demand audits: each one costs several RPC calls
+  // and up to 60s, and the map is keyed by address, so distinct
+  // addresses would otherwise start an unbounded number of audits.
+  // A request for an address that is already running still joins it.
+  const MAX_CONCURRENT_ON_DEMAND_AUDITS = 10;
+  if (!inFlight.has(key) && inFlight.size >= MAX_CONCURRENT_ON_DEMAND_AUDITS) {
+    sendJson(res, 503, { error: 'too many concurrent on-demand audits, try again shortly' });
+    logRequest(req, 503);
+    return;
+  }
+
   // Start on-demand audit with 60s timeout
   const auditPromise = (async () => {
     try {
@@ -286,8 +298,9 @@ async function handleOnDemandAudit(req: IncomingMessage, res: ServerResponse): P
     }
   })();
 
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('on-demand audit timeout after 60s')), 60000);
+    timeoutTimer = setTimeout(() => reject(new Error('on-demand audit timeout after 60s')), 60000);
   });
 
   inFlight.set(key, auditPromise);
@@ -301,6 +314,7 @@ async function handleOnDemandAudit(req: IncomingMessage, res: ServerResponse): P
     sendJson(res, 502, { error: message });
     logRequest(req, 502);
   } finally {
+    if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
     inFlight.delete(key);
   }
 }
@@ -511,6 +525,36 @@ function isValidPolicy(policy: unknown): policy is Policy {
   return true;
 }
 
+// Agent memory entries are read by recordDelegation/recordRevocation,
+// which call .toLowerCase() on each entry's delegate/address. A malformed
+// entry (for example {delegate: null}) stored at upsert time broke
+// recordDelegation on every alert for that agent, so entries are
+// validated here, at the door, in both handlers that accept memory.
+function isValidMemory(memory: unknown): memory is WalletAgent['memory'] {
+  if (!memory || typeof memory !== 'object') return false;
+  const m = memory as WalletAgent['memory'];
+  if (!Array.isArray(m.delegations) || !Array.isArray(m.revoked)) return false;
+  if (typeof m.keyCompromised !== 'boolean') return false;
+  for (const entry of m.delegations) {
+    if (
+      typeof entry !== 'object' ||
+      entry === null ||
+      typeof (entry as { delegate?: unknown }).delegate !== 'string' ||
+      !/^0x[0-9a-fA-F]{40}$/.test((entry as { delegate: string }).delegate) ||
+      ((entry as { blockNumber?: unknown }).blockNumber !== null &&
+        typeof (entry as { blockNumber?: unknown }).blockNumber !== 'number')
+    ) {
+      return false;
+    }
+  }
+  for (const entry of m.revoked) {
+    if (typeof entry !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(entry)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function handleListAgents(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const agents = listAgents();
   const decisions = await listAgentDecisions(200);
@@ -549,14 +593,7 @@ async function handleUpsertAgent(req: IncomingMessage, res: ServerResponse): Pro
   }
 
   const memory = parsed?.memory as WalletAgent['memory'] | undefined;
-  if (
-    memory !== undefined &&
-    (typeof memory !== 'object' ||
-      memory === null ||
-      !Array.isArray(memory.delegations) ||
-      !Array.isArray(memory.revoked) ||
-      typeof memory.keyCompromised !== 'boolean')
-  ) {
+  if (memory !== undefined && !isValidMemory(memory)) {
     sendJson(res, 400, { error: 'invalid agent memory' });
     logRequest(req, 400);
     return;
@@ -613,13 +650,7 @@ async function handleExplain(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   const memory = parsed?.memory as WalletAgent['memory'] | undefined;
-  if (
-    !memory ||
-    typeof memory !== 'object' ||
-    !Array.isArray(memory.delegations) ||
-    !Array.isArray(memory.revoked) ||
-    typeof memory.keyCompromised !== 'boolean'
-  ) {
+  if (!isValidMemory(memory)) {
     sendJson(res, 400, { error: 'invalid explain input: memory is required' });
     logRequest(req, 400);
     return;
@@ -675,7 +706,32 @@ async function handleExplain(req: IncomingMessage, res: ServerResponse): Promise
 }
 
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const url = new URL(req.url ?? '/', `http://localhost:${PORT}`).pathname;
+  try {
+    await handleRequestInner(req, res);
+  } catch (error) {
+    // A handler must never take the process down with it. Before this
+    // guard, a single malformed request (an absolute-form target with
+    // an invalid port, which makes new URL throw) crashed the server
+    // with an uncaught exception. Answer 500 and keep serving.
+    console.error('[server] unhandled request error:', error);
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'internal error' });
+    } else {
+      res.destroy();
+    }
+    logRequest(req, 500);
+  }
+}
+
+async function handleRequestInner(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let url: string;
+  try {
+    url = new URL(req.url ?? '/', `http://localhost:${PORT}`).pathname;
+  } catch {
+    sendJson(res, 400, { error: 'invalid url' });
+    logRequest(req, 400);
+    return;
+  }
 
   // POST endpoints change state or spend resources (on-demand audits
   // cost RPC calls, agent registration rewrites policies, the
@@ -766,6 +822,10 @@ export function createServer() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const server = createServer();
+  server.on('error', (err) => {
+    console.error(`Failed to start server on port ${PORT}: ${err.message}`);
+    process.exit(1);
+  });
   server.listen(PORT, getListenHost(), () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });

@@ -250,6 +250,18 @@ describe('channel payloads (mocked fetch)', () => {
     assert.ok(body.content.includes(SAMPLE_EVENT.body));
   });
 
+  test('Discord suppresses mentions, even when the body says @everyone', async () => {
+    const calls: { url: string; init: any }[] = [];
+    const notifier = createDiscordNotifier(
+      'https://discord.com/api/webhooks/1/abc',
+      makeMockFetch(calls),
+    );
+    await notifier.send({ ...SAMPLE_EVENT, body: '@everyone funds at risk, act now' });
+    const body = JSON.parse(calls[0].init.body);
+    assert.ok(body.content.includes('@everyone'), 'the text itself is kept');
+    assert.deepStrictEqual(body.allowed_mentions, { parse: [] });
+  });
+
   test('Discord rejects on a non-2xx response', async () => {
     const notifier = createDiscordNotifier(
       'https://discord.com/api/webhooks/1/abc',
