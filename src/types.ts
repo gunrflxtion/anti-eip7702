@@ -1,0 +1,113 @@
+// Shared contracts for the ANTI EIP-7702 engine.
+// Every lane MUST import these types and match these shapes exactly.
+// Do not change this file without coordinator approval.
+
+export type Verdict = 'SAFE' | 'RISKY' | 'HONEYPOT';
+export type CheckStatus = 'pass' | 'warn' | 'fail' | 'unknown';
+
+export interface CheckResult {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  detail: string;
+  /** Risk points this check contributes when it fails/warns (0 if pass). */
+  weight: number;
+}
+
+export interface SimResult {
+  buyOk: boolean;
+  sellOk: boolean;
+  buyTaxPct: number | null;
+  sellTaxPct: number | null;
+  sellReverted: boolean;
+  buyAmountOut: string | null;
+  sellAmountOut: string | null;
+  error?: string;
+}
+
+export interface GoPlusResult {
+  isHoneypot: boolean | null;
+  buyTax: number | null;
+  sellTax: number | null;
+  cannotBuy: boolean | null;
+  cannotSellAll: boolean | null;
+  ownerAddress: string | null;
+  holderCount: number | null;
+  /** Share of total supply held by the owner, in percent (0-100). */
+  ownerPercent: number | null;
+  raw: unknown;
+}
+
+export interface AnalysisResult {
+  address: string;
+  name: string | null;
+  symbol: string | null;
+  decimals: number | null;
+  owner: string | null;
+  isProxy: boolean;
+  canMint: boolean;
+  canPause: boolean;
+  canBlacklist: boolean;
+  buyTaxPct: number | null;
+  sellTaxPct: number | null;
+  maxTxPct: number | null;
+  checks: CheckResult[];
+  goplus: GoPlusResult | null;
+}
+
+export interface NewTokenEvent {
+  tokenAddress: string;
+  pairAddress: string;
+  pairType: 'V2' | 'V3';
+  liquidityUsd: number | null;
+  blockNumber: bigint;
+  txHash: string;
+}
+
+export interface Audit {
+  address: string;
+  chainId: number;
+  poolAddress: string | null;
+  pairType: 'V2' | 'V3' | 'manual' | null;
+  liquidityUsd: number | null;
+  name: string | null;
+  symbol: string | null;
+  score: number; // 0-100, higher = riskier
+  verdict: Verdict;
+  checks: CheckResult[];
+  simulation: SimResult | null;
+  goplus: GoPlusResult | null;
+  createdAt: string;
+  updatedAt: string;
+  source: 'listener' | 'on-demand';
+  /** True only for clearly labeled demo samples, never for live audits. */
+  sample?: boolean;
+}
+
+export type AlertLevel = 'low' | 'medium' | 'high' | 'critical';
+
+export interface Eip7702Alert {
+  /** Unique key: `tx:<txHash>:<eoa>` for a single delegation,
+   *  `mass:<delegate>:<windowStartBlock>` for mass-delegation,
+   *  `manual:<eoa>` for an on-demand delegated-EOA check,
+   *  `massauth:<txHash>:<eoa>` for mass-authorization (P5),
+   *  `batchphish:<txHash>:<eoa>` for batch phishing (P2),
+   *  `executor:<delegate>:<eoa>` for unguarded-executor exposure (P4). */
+  id: string;
+  level: AlertLevel;
+  kind:
+    | 'delegation'
+    | 'mass-delegation'
+    | 'delegated-eoa'
+    | 'batch-phishing'
+    | 'mass-authorization'
+    | 'executor-exposure';
+  /** The delegating EOA (null for mass-delegation aggregates). */
+  eoa: string | null;
+  /** The contract the EOA delegated to. */
+  delegate: string;
+  reason: string;
+  txHash: string | null;
+  blockNumber: number | null;
+  createdAt: string;
+}

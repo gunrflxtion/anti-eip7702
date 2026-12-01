@@ -1,0 +1,1 @@
+{"permissions":{"allow":["Read(/root/honeypot-detector/**)","Read(/root/honeypot-lanes/**)","Bash(*)","Edit(/root/honeypot-detector/**)","Write(/root/honeypot-detector/**)","Glob(/root/honeypot-detector/**)","Grep(/root/honeypot-detector/**)"]}}

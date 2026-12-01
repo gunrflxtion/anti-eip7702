@@ -1,0 +1,670 @@
+import { type PublicClient, type Address, getAddress } from 'viem';
+import { recoverAuthorizationAddress } from 'viem/utils';
+import type { Eip7702Alert, AlertLevel } from './types.js';
+import { saveEip7702Alert } from './store.js';
+
+const DELEGATION_PREFIX = '0xef0100';
+
+export const DENYLISTED_CALLERS: readonly string[] = [
+  '0xfC3f03FF95FA11061EF57e4C2161EAE4425f9637', // real drainer from 30 Nov 2026 case (BNB Chain, 120.06 USDT drained)
+  '0x7C8601d4645b93cea45F71e118A729332e6B5CA0', // Binance Oct 2026 operator (TraderTraitor; preceded by Tornado Cash withdrawals)
+] as const;
+
+export function isDenylistedCaller(address: string): boolean {
+  const normalized = getAddress(address);
+  return DENYLISTED_CALLERS.some((d) => getAddress(d) === normalized);
+}
+
+export const KNOWN_EXECUTORS: readonly string[] = [
+  '0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD', // Uniswap Universal Router (mainnet)
+  '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45', // Uniswap SwapRouter02 (mainnet)
+  '0xE592427A0AEce92De3Edee1F18E0157C05861564', // Uniswap V3 SwapRouter (mainnet)
+] as const;
+
+export function isKnownExecutor(address: string): boolean {
+  const normalized = getAddress(address);
+  return KNOWN_EXECUTORS.some((e) => getAddress(e) === normalized);
+}
+
+// Known sweeper contracts from verified incident reports. Entries come ONLY
+// from published cases, never guessed. P7: a delegation TO one of these is
+// HIGH at detection time, even when the EOA balance is zero.
+export const KNOWN_SWEEPERS: readonly string[] = [
+  '0x63e842B054Bd624a465454D533C33F573e9c6fAe', // Binance Oct 2026 sweeper (deployed 29 Oct 2026 15:59 UTC; only the operator could run it)
+] as const;
+
+export function isKnownSweeper(address: string): boolean {
+  const normalized = getAddress(address);
+  return KNOWN_SWEEPERS.some((s) => getAddress(s) === normalized);
+}
+
+export function isDelegatedCode(code: string | null | undefined): boolean {
+  return code?.startsWith(DELEGATION_PREFIX) ?? false;
+}
+
+export function parseDelegatedAddress(code: string): `0x${string}` | null {
+  if (!code.startsWith(DELEGATION_PREFIX)) return null;
+  const addressPart = code.slice(DELEGATION_PREFIX.length);
+  if (addressPart.length !== 40) return null;
+  try {
+    return getAddress(`0x${addressPart}`) as `0x${string}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkDelegation(
+  client: PublicClient,
+  address: `0x${string}`
+): Promise<{ delegated: boolean; delegate: `0x${string}` | null; code: string | null }> {
+  try {
+    const code = await client.getBytecode({ address });
+    const delegated = isDelegatedCode(code);
+    const delegate = delegated && code ? parseDelegatedAddress(code) : null;
+    return { delegated, delegate, code: code ?? null };
+  } catch {
+    return { delegated: false, delegate: null, code: null };
+  }
+}
+
+export function assessDelegationLevel(args: {
+  delegate: string;
+  massCount: number;
+  firstSeenRecently: boolean;
+  massThreshold?: number;
+  delegateIsExecutor?: boolean;
+  delegateIsKnownSweeper?: boolean;
+}): { level: AlertLevel; reason: string } {
+  const threshold = args.massThreshold ?? 3;
+  if (args.massCount >= threshold) {
+    return {
+      level: 'critical',
+      reason: `${args.massCount} distinct EOAs delegated to this contract in a short window - mass-delegation pattern typical of drainers`,
+    };
+  }
+  if (args.delegateIsKnownSweeper) {
+    return {
+      level: 'high',
+      reason: 'delegated to a known sweeper contract (Binance Oct 2026 sweeper) - any future deposit will be forwarded automatically; this fires at delegation time, even when the EOA balance is zero',
+    };
+  }
+  if (args.delegateIsExecutor) {
+    return {
+      level: 'high',
+      reason: 'delegated to a generic executor (Uniswap router) - it can execute arbitrary calldata as the EOA',
+    };
+  }
+  if (args.firstSeenRecently) {
+    return {
+      level: 'high',
+      reason: 'delegate contract first seen in recent blocks; verification status unknown (no Etherscan key configured)',
+    };
+  }
+  return {
+    level: 'medium',
+    reason: 'EOA delegated to a previously seen contract',
+  };
+}
+
+export function assessDelegatedCall(args: {
+  caller: string;
+  eoa: string;
+  delegate: string;
+  tokenOutflow: boolean;
+  callerPreviouslyInteracted: boolean;
+  tokenOutflowUsd?: number;
+}): { level: AlertLevel; reason: string } {
+  if (isDenylistedCaller(args.caller)) {
+    return {
+      level: 'critical',
+      reason: 'caller is a known drainer (denylist, 30 Nov 2026 case)',
+    };
+  }
+  if (args.tokenOutflow && !args.callerPreviouslyInteracted) {
+    const usdPart = args.tokenOutflowUsd ? ` (~$${args.tokenOutflowUsd})` : '';
+    return {
+      level: 'critical',
+      reason: `delegated EOA's tokens left in the same transaction as a call from a first-time caller - matches the 30 Nov 2026 drain pattern${usdPart}`,
+    };
+  }
+  if (args.tokenOutflow && args.callerPreviouslyInteracted) {
+    const usdPart = args.tokenOutflowUsd ? ` (~$${args.tokenOutflowUsd})` : '';
+    return {
+      level: 'high',
+      reason: `delegated EOA's tokens left in a call from a previously seen caller${usdPart}`,
+    };
+  }
+  return {
+    level: 'low',
+    reason: 'call to a delegated EOA with no token outflow',
+  };
+}
+
+// P5. Mass authorization for ONE EOA in ONE transaction. A normal smart-wallet
+// upgrade carries exactly 1 authorization. Binance, 29 Oct 2026: a single
+// transaction carried 50 authorizations for Binance 14 (nonces 18914775 to
+// 18914824, all to the same newly deployed sweeper) and ~$2.5B left in one call.
+export const MASS_AUTH_THRESHOLD_DEFAULT = 5;
+
+export function assessMassAuthorization(args: {
+  authCount: number;
+  delegateIsNew: boolean;
+  massAuthThreshold?: number;
+}): { level: AlertLevel; reason: string } {
+  const threshold = args.massAuthThreshold ?? MASS_AUTH_THRESHOLD_DEFAULT;
+  if (args.authCount >= threshold && args.delegateIsNew) {
+    return {
+      level: 'critical',
+      reason: `${args.authCount} authorizations for one EOA in a single transaction to a newly seen delegate - mass-authorization pattern (Binance Oct 2026: 50 authorizations, sequential nonces, one sweeper)`,
+    };
+  }
+  if (args.authCount >= threshold) {
+    return {
+      level: 'high',
+      reason: `${args.authCount} authorizations for one EOA in a single transaction`,
+    };
+  }
+  return {
+    level: 'low',
+    reason: 'single authorization for this EOA in this transaction',
+  };
+}
+
+// P2. Batch-transaction phishing: a type-4 transaction authorizes a newly
+// seen delegate AND moves tokens out of the EOA in the same transaction
+// (Inferno Drainer, 24 May 2025, $146,551; fake-Uniswap batch cases, Aug 2025).
+export function assessBatchPhishing(args: {
+  delegateIsNew: boolean;
+  tokenOutflow: boolean;
+}): { level: AlertLevel; reason: string } {
+  if (args.delegateIsNew && args.tokenOutflow) {
+    return {
+      level: 'critical',
+      reason: 'type-4 transaction authorized a newly seen delegate and moved tokens out of the EOA in the same transaction - batch-phishing pattern (Inferno Drainer May 2025, fake-Uniswap batch cases Aug 2025)',
+    };
+  }
+  return {
+    level: 'low',
+    reason: 'no batch-phishing signal: delegate already known or no outflow in the authorizing transaction',
+  };
+}
+
+// P4. Generic-execute heuristic. Selector of execute(address,uint256,bytes),
+// the "run any call as this account" entry point. Presence in delegate
+// bytecode is a HEURISTIC only: it shows the delegate CAN execute arbitrary
+// calls, not that access control is missing. The QNT reserve pool case
+// (28 Apr 2026, 1,974.5 QNT) used an unguarded BatchExecutor: anyone could
+// call batch(), and the delegated admin EOA made the pool treat the call as
+// coming from its admin.
+export const GENERIC_EXECUTE_SELECTOR = 'b61d27f6';
+
+export function hasGenericExecuteSelector(code: string | null | undefined): boolean {
+  if (!code) return false;
+  return code.toLowerCase().includes(GENERIC_EXECUTE_SELECTOR);
+}
+
+export function assessExecutorExposure(args: {
+  hasGenericExecute: boolean;
+  executedAsAdmin: boolean;
+}): { level: AlertLevel; reason: string } {
+  if (args.executedAsAdmin) {
+    return {
+      level: 'critical',
+      reason: 'a batch/execute call ran as a delegated admin - matches the QNT reserve pool case (28 Apr 2026, 1,974.5 QNT drained through an unguarded BatchExecutor)',
+    };
+  }
+  if (args.hasGenericExecute) {
+    return {
+      level: 'high',
+      reason: 'delegate exposes a generic execute function - if the delegated EOA is an admin/owner, any caller can act as that admin (QNT pattern, Apr 2026)',
+    };
+  }
+  return {
+    level: 'low',
+    reason: 'delegate shows no generic execute entry point',
+  };
+}
+
+interface DelegateStats {
+  eoaSet: Set<string>;
+  firstSeenBlock: number | null;
+}
+
+interface TrackedEoa {
+  eoa: string;
+  delegate: string;
+}
+
+const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const MAX_TRACKED_EOAS = 50;
+
+export function createDelegationWatcher(options: {
+  client: PublicClient;
+  onAlert?: (a: Eip7702Alert) => void;
+  pollIntervalMs?: number;
+  windowBlocks?: number;
+  massThreshold?: number;
+  massAuthThreshold?: number;
+}): {
+  start(): void;
+  stop(): void;
+  getDelegateStats(delegate: string): { eoaCount: number; firstSeenBlock: number | null } | null;
+} {
+  const {
+    client,
+    onAlert,
+    pollIntervalMs = 12_000,
+    windowBlocks = 100,
+    massThreshold = 3,
+    massAuthThreshold = MASS_AUTH_THRESHOLD_DEFAULT,
+  } = options;
+
+  let lastProcessedBlock: bigint | null = null;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const delegateStats = new Map<string, DelegateStats>();
+  const seenMassAlerts = new Set<string>();
+  const seenSingleAlerts = new Set<string>();
+  const seenMassAuthAlerts = new Set<string>();
+  const seenBatchPhishAlerts = new Set<string>();
+  const seenExecutorChecked = new Set<string>();
+
+  const trackedEoas: TrackedEoa[] = [];
+  const seenCallerEoaPairs = new Set<string>();
+
+  async function emitAlert(alert: Eip7702Alert): Promise<void> {
+    await saveEip7702Alert(alert);
+    if (onAlert) onAlert(alert);
+  }
+
+  async function processBlock(block: any): Promise<void> {
+    if (!block.transactions) return;
+    const blockNumber = Number(block.number);
+    const windowStartBlock = blockNumber - windowBlocks + 1;
+
+    for (const tx of block.transactions) {
+      if (tx.type === 'eip7702' && tx.authorizationList) {
+        // Per-transaction bookkeeping for P2/P4/P5.
+        const newAuths: { eoa: string; delegate: string }[] = [];
+        const newDelegatesInTx = new Set<string>();
+        const authsByEoa = new Map<string, { count: number; delegate: string }>();
+
+        for (const auth of tx.authorizationList) {
+          // Live viem data has NO `authority` field on authorization entries
+          // (only address, chainId, nonce, r, s, yParity), so recover the
+          // delegating EOA from the authorization signature. One malformed
+          // entry must never kill the whole block, so guard per entry.
+          let delegate: `0x${string}`;
+          let eoa: `0x${string}`;
+          try {
+            delegate = getAddress(auth.address);
+            eoa = auth.authority
+              ? getAddress(auth.authority)
+              : await recoverAuthorizationAddress({ authorization: auth });
+          } catch (err) {
+            console.warn('[eip7702] Skipping malformed authorization in tx', tx.hash, err);
+            continue;
+          }
+          const stats = delegateStats.get(delegate) ?? { eoaSet: new Set(), firstSeenBlock: null };
+          const isNewDelegate = stats.firstSeenBlock === null;
+          if (isNewDelegate) {
+            stats.firstSeenBlock = blockNumber;
+            newDelegatesInTx.add(delegate);
+            newAuths.push({ eoa, delegate });
+          }
+          stats.eoaSet.add(eoa);
+          delegateStats.set(delegate, stats);
+
+          const byEoa = authsByEoa.get(eoa) ?? { count: 0, delegate };
+          byEoa.count += 1;
+          authsByEoa.set(eoa, byEoa);
+
+          const singleId = `tx:${tx.hash}:${eoa}`;
+          if (!seenSingleAlerts.has(singleId)) {
+            seenSingleAlerts.add(singleId);
+            let { level, reason } = assessDelegationLevel({
+              delegate,
+              massCount: stats.eoaSet.size,
+              firstSeenRecently: isNewDelegate,
+              massThreshold,
+              delegateIsExecutor: isKnownExecutor(delegate),
+              delegateIsKnownSweeper: isKnownSweeper(delegate),
+            });
+            // P7: a delegation to a known sweeper fires at detection time,
+            // even on a zero-balance EOA. Record the balance as evidence.
+            if (isKnownSweeper(delegate)) {
+              try {
+                const getBalance = (client as any).getBalance;
+                if (typeof getBalance === 'function') {
+                  const bal: bigint = await getBalance({ address: eoa });
+                  reason += ` EOA balance at detection: ${bal} wei.`;
+                  if (bal === 0n) {
+                    reason += ' Zero balance now - classic future-deposit trap: the next deposit will be swept automatically.';
+                  }
+                }
+              } catch {
+                // Balance unavailable; level and reason already set.
+              }
+            }
+            void emitAlert({
+              id: singleId,
+              level,
+              kind: 'delegation',
+              eoa,
+              delegate,
+              reason,
+              txHash: tx.hash,
+              blockNumber,
+              createdAt: new Date().toISOString(),
+            });
+          }
+
+          if (stats.eoaSet.size >= massThreshold) {
+            const massId = `mass:${delegate}:${windowStartBlock}`;
+            if (!seenMassAlerts.has(massId)) {
+              seenMassAlerts.add(massId);
+              const { level, reason } = assessDelegationLevel({
+                delegate,
+                massCount: stats.eoaSet.size,
+                firstSeenRecently: false,
+                massThreshold,
+                delegateIsExecutor: isKnownExecutor(delegate),
+                delegateIsKnownSweeper: isKnownSweeper(delegate),
+              });
+              void emitAlert({
+                id: massId,
+                level,
+                kind: 'mass-delegation',
+                eoa: null,
+                delegate,
+                reason,
+                txHash: null,
+                blockNumber,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          }
+
+          const normalizedEoa = getAddress(eoa);
+          const normalizedDelegate = getAddress(delegate);
+          const existingIdx = trackedEoas.findIndex((t) => t.eoa === normalizedEoa);
+          if (existingIdx >= 0) {
+            trackedEoas[existingIdx] = { eoa: normalizedEoa, delegate: normalizedDelegate };
+          } else {
+            trackedEoas.unshift({ eoa: normalizedEoa, delegate: normalizedDelegate });
+            if (trackedEoas.length > MAX_TRACKED_EOAS) trackedEoas.pop();
+          }
+        }
+
+        // P5: many authorizations for ONE EOA inside ONE transaction.
+        for (const [eoa, info] of authsByEoa) {
+          const { level, reason } = assessMassAuthorization({
+            authCount: info.count,
+            delegateIsNew: newDelegatesInTx.has(info.delegate),
+            massAuthThreshold,
+          });
+          if (level === 'critical' || level === 'high') {
+            const id = `massauth:${tx.hash}:${eoa}`;
+            if (!seenMassAuthAlerts.has(id)) {
+              seenMassAuthAlerts.add(id);
+              void emitAlert({
+                id,
+                level,
+                kind: 'mass-authorization',
+                eoa,
+                delegate: info.delegate,
+                reason,
+                txHash: tx.hash,
+                blockNumber,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          }
+        }
+
+        // P2: authorization to a newly seen delegate AND token outflow from
+        // the EOA in the SAME transaction. Check the receipt logs once.
+        if (newAuths.length > 0) {
+          try {
+            const getReceipt = (client as any).getTransactionReceipt;
+            if (typeof getReceipt === 'function') {
+              const receipt = await getReceipt({ hash: tx.hash });
+              const logs: any[] = receipt?.logs ?? [];
+              for (const { eoa } of newAuths) {
+                const paddedFrom = `0x${eoa.slice(2).padStart(64, '0')}`.toLowerCase();
+                const outflow = logs.some((l: any) => {
+                  const topics: string[] = l.topics ?? [];
+                  if (!topics[0] || topics[0].toLowerCase() !== TRANSFER_TOPIC) return false;
+                  if (!topics[1] || topics[1].toLowerCase() !== paddedFrom) return false;
+                  try {
+                    return topics[3] ? BigInt(topics[3]) > 0n : false;
+                  } catch {
+                    return false;
+                  }
+                });
+                const { level, reason } = assessBatchPhishing({
+                  delegateIsNew: true,
+                  tokenOutflow: outflow,
+                });
+                if (level === 'critical') {
+                  const id = `batchphish:${tx.hash}:${eoa}`;
+                  if (!seenBatchPhishAlerts.has(id)) {
+                    seenBatchPhishAlerts.add(id);
+                    void emitAlert({
+                      id,
+                      level,
+                      kind: 'batch-phishing',
+                      eoa,
+                      delegate: newAuths.find((a) => a.eoa === eoa)?.delegate ?? '',
+                      reason,
+                      txHash: tx.hash,
+                      blockNumber,
+                      createdAt: new Date().toISOString(),
+                    });
+                  }
+                }
+              }
+            }
+          } catch (err) {
+            console.warn('[eip7702] Failed to fetch receipt for batch-phishing check', tx.hash, err);
+          }
+        }
+
+        // P4: a newly seen delegate exposing a generic execute entry point.
+        // One getBytecode call per new delegate; checked once per delegate.
+        for (const delegate of newDelegatesInTx) {
+          if (seenExecutorChecked.has(delegate)) continue;
+          seenExecutorChecked.add(delegate);
+          try {
+            const code = await client.getBytecode({ address: delegate as `0x${string}` });
+            if (hasGenericExecuteSelector(code)) {
+              const firstEoa = newAuths.find((a) => a.delegate === delegate)?.eoa ?? null;
+              const { level, reason } = assessExecutorExposure({
+                hasGenericExecute: true,
+                executedAsAdmin: false,
+              });
+              void emitAlert({
+                id: `executor:${delegate}:${firstEoa ?? 'unknown'}`,
+                level,
+                kind: 'executor-exposure',
+                eoa: firstEoa,
+                delegate,
+                reason,
+                txHash: tx.hash,
+                blockNumber,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          } catch (err) {
+            console.warn('[eip7702] Failed to fetch delegate bytecode for executor check', delegate, err);
+          }
+        }
+      }
+    }
+  }
+
+  // Caller pairs are recorded AFTER the drain check for a block, so a caller
+  // only counts as "previously interacted" if seen in an EARLIER block.
+  // First observation in the same block as the outflow is NOT prior contact.
+  function recordCallerPairs(block: any): void {
+    if (!block.transactions) return;
+    for (const tx of block.transactions) {
+      let txFrom: string;
+      let txTo: string | null = null;
+      try {
+        txFrom = getAddress(tx.from);
+      } catch {
+        continue;
+      }
+      if (tx.to) {
+        try {
+          txTo = getAddress(tx.to);
+        } catch {
+          txTo = null;
+        }
+      }
+      for (const tracked of trackedEoas) {
+        if (txTo === tracked.eoa) {
+          seenCallerEoaPairs.add(`${txFrom.toLowerCase()}:${tracked.eoa.toLowerCase()}`);
+        }
+      }
+    }
+  }
+
+  async function checkDrainEvents(blockNumber: bigint): Promise<void> {
+    if (trackedEoas.length === 0) return;
+
+    try {
+      const eoaAddresses = trackedEoas.map((t) => t.eoa);
+
+      const logs = await client.getLogs({
+        fromBlock: blockNumber,
+        toBlock: blockNumber,
+        topics: [
+          TRANSFER_TOPIC,
+          eoaAddresses.map((addr) => `0x${addr.slice(2).padStart(64, '0')}`) as `0x${string}`[],
+        ],
+      } as any);
+
+      for (const log of logs) {
+        const txHash = log.transactionHash;
+        if (!txHash) continue;
+
+        let tx;
+        try {
+          tx = await client.getTransaction({ hash: txHash });
+        } catch (err) {
+          console.warn('[eip7702] Failed to fetch transaction', txHash, err);
+          continue;
+        }
+
+        if (!tx) continue;
+
+        const caller = getAddress(tx.from);
+        const eoaTopic = log.topics[1];
+        if (!eoaTopic) continue;
+        const eoa = getAddress(`0x${eoaTopic.slice(-40)}`);
+        const tracked = trackedEoas.find((t) => t.eoa === eoa);
+        if (!tracked) continue;
+
+        // A standard ERC-20 Transfer carries the amount in `data` (only
+        // from/to are indexed). Some non-standard tokens index the amount
+        // as topics[3]; accept that too. Skip logs emitted by the EOA
+        // itself: delegated code runs in the EOA's context, so its own logs
+        // carry address == eoa and are not token transfers out.
+        const tokenContract = getAddress(log.address);
+        if (tokenContract === eoa) continue;
+        let value = 0n;
+        try {
+          value = log.topics[3] ? BigInt(log.topics[3]) : log.data ? BigInt(log.data) : 0n;
+        } catch {
+          value = 0n;
+        }
+
+        const pairKey = `${caller.toLowerCase()}:${eoa.toLowerCase()}`;
+        const callerPreviouslyInteracted = seenCallerEoaPairs.has(pairKey);
+
+        const { level, reason } = assessDelegatedCall({
+          caller,
+          eoa,
+          delegate: tracked.delegate,
+          tokenOutflow: value > 0n,
+          callerPreviouslyInteracted,
+        });
+
+        if (level === 'critical' || level === 'high') {
+          const alertId = `drain:${txHash}:${eoa}`;
+          void emitAlert({
+            id: alertId,
+            level,
+            kind: 'delegated-eoa',
+            eoa,
+            delegate: tracked.delegate,
+            reason: `${reason} (token: ${tokenContract}, value: ${value})`,
+            txHash,
+            blockNumber: Number(blockNumber),
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[eip7702] Failed to get logs for drain detection', err);
+    }
+  }
+
+  async function tick(): Promise<void> {
+    try {
+      const head = await client.getBlockNumber({ cacheTime: 0 });
+      if (lastProcessedBlock === null) {
+        lastProcessedBlock = head;
+        return;
+      }
+      if (head <= lastProcessedBlock) return;
+
+      for (let bn = lastProcessedBlock + 1n; bn <= head; bn++) {
+        if (stopped) return;
+        try {
+          const block = await client.getBlock({ blockNumber: bn, includeTransactions: true });
+          if (block) {
+            await processBlock(block);
+            await checkDrainEvents(bn);
+            recordCallerPairs(block);
+          }
+        } catch (err) {
+          console.warn('[eip7702] Failed to fetch block', bn, err);
+        }
+      }
+      lastProcessedBlock = head;
+    } catch (err) {
+      console.warn('[eip7702] Poll failed', err);
+    }
+  }
+
+  function start(): void {
+    if (stopped) return;
+    stopped = false;
+    (async () => {
+      while (!stopped) {
+        await tick();
+        if (!stopped) {
+          await new Promise((r) => (timer = setTimeout(r, pollIntervalMs)));
+        }
+      }
+    })();
+  }
+
+  function stop(): void {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+  }
+
+  function getDelegateStats(delegate: string): { eoaCount: number; firstSeenBlock: number | null } | null {
+    const normalized = getAddress(delegate);
+    const stats = delegateStats.get(normalized);
+    if (!stats) return null;
+    return { eoaCount: stats.eoaSet.size, firstSeenBlock: stats.firstSeenBlock };
+  }
+
+  return { start, stop, getDelegateStats };
+}

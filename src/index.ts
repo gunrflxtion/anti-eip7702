@@ -1,0 +1,111 @@
+// ANTI EIP-7702 — entry point.
+// Wires: Uniswap listener (new pools) -> audit engine -> JSON store ->
+// dashboard server (live feed over SSE + on-demand audits), plus the
+// EIP-7702 delegation watcher (live alert feed + on-demand checks).
+// No real funds anywhere: every check is a read-only eth_call.
+import { createPublicClient, http, fallback } from 'viem';
+import { mainnet } from 'viem/chains';
+import { loadEnv } from './env.js';
+import { startListener, fetchRecentPairs } from './listener.js';
+import { runAudit } from './engine.js';
+import { createServer, broadcast } from './server.js';
+import { createDelegationWatcher } from './eip7702Alert.js';
+
+loadEnv();
+
+const RPC_URL = process.env.RPC_URL ?? 'https://ethereum.publicnode.com';
+const RPC_URL_FALLBACK = process.env.RPC_URL_FALLBACK ?? 'https://eth.drpc.org';
+const PORT = Number(process.env.PORT ?? 3000);
+const MIN_LIQUIDITY_USD = Number(process.env.MIN_LIQUIDITY_USD ?? 1000);
+const BACKFILL_BLOCKS = 500n;
+const BACKFILL_MAX = 5;
+
+const client = createPublicClient({
+  chain: mainnet,
+  transport: fallback([http(RPC_URL), http(RPC_URL_FALLBACK)]),
+});
+
+async function main(): Promise<void> {
+  const server = createServer();
+  server.listen(PORT, () => {
+    console.log(`ANTI EIP-7702 dashboard: http://localhost:${PORT}`);
+  });
+
+  // Backfill a few recent pools so the feed is not empty at startup.
+  try {
+    const head = await client.getBlockNumber();
+    const recent = await fetchRecentPairs(client, head - BACKFILL_BLOCKS, 10);
+    const inScope = recent.filter(
+      (e) => e.liquidityUsd === null || e.liquidityUsd >= MIN_LIQUIDITY_USD,
+    );
+    for (const event of inScope.slice(0, BACKFILL_MAX)) {
+      try {
+        const audit = await runAudit(
+          client,
+          {
+            tokenAddress: event.tokenAddress,
+            pairAddress: event.pairAddress,
+            pairType: event.pairType,
+            liquidityUsd: event.liquidityUsd,
+          },
+          'listener',
+        );
+        broadcast(audit);
+        console.log(`[backfill] [${audit.verdict}] ${audit.symbol ?? audit.address} score ${audit.score}`);
+      } catch (error) {
+        console.error(`[backfill] audit failed for ${event.tokenAddress}:`, error);
+      }
+    }
+  } catch (error) {
+    console.error('[backfill] failed, continuing with live events only:', error);
+  }
+
+  const { stop } = startListener({
+    client,
+    minLiquidityUsd: MIN_LIQUIDITY_USD,
+    onToken: async (event) => {
+      try {
+        const audit = await runAudit(
+          client,
+          {
+            tokenAddress: event.tokenAddress,
+            pairAddress: event.pairAddress,
+            pairType: event.pairType,
+            liquidityUsd: event.liquidityUsd,
+          },
+          'listener',
+        );
+        broadcast(audit);
+        console.log(`[${audit.verdict}] ${audit.symbol ?? audit.address} score ${audit.score} (pool ${event.pairAddress})`);
+      } catch (error) {
+        console.error(`[listener] audit failed for ${event.tokenAddress}:`, error);
+      }
+    },
+  });
+
+  // EIP-7702 delegation watcher: flags type-4 authorizations, mass
+  // delegations, batch phishing, mass authorizations, unguarded executors
+  // and known-sweeper traps as they appear on chain. Read-only, same
+  // client as the pool listener; alerts are saved via the JSON store.
+  const delegationWatcher = createDelegationWatcher({
+    client,
+    onAlert: (alert) => {
+      console.log(`[eip7702] [${alert.level}] ${alert.kind} eoa=${alert.eoa ?? '-'} delegate=${alert.delegate} ${alert.reason}`);
+    },
+  });
+  delegationWatcher.start();
+
+  const shutdown = () => {
+    console.log('Shutting down...');
+    stop();
+    delegationWatcher.stop();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+main().catch((error) => {
+  console.error('Fatal startup error:', error);
+  process.exit(1);
+});

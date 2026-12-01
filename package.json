@@ -1,0 +1,20 @@
+{
+  "name": "anti-eip7702",
+  "version": "0.1.0",
+  "description": "ANTI EIP-7702: real-time alerts for EIP-7702 delegation attacks, with a honeypot detector for new Uniswap tokens built in.",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "build": "tsc",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "viem": "^2.33.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}

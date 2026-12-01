@@ -1,0 +1,80 @@
+# ANTI EIP-7702
+
+Real-time alerts for EIP-7702 delegation attacks, with a honeypot detector for new Uniswap tokens built in.
+
+One signature can hand your wallet to someone else's contract. That is what EIP-7702 does since the Pectra upgrade: an ordinary wallet can delegate to a contract, and from then on that contract's code runs as the wallet. Legit wallets use it for smart-account upgrades. Drainers use it to install sweepers that forward everything sent to the wallet straight to the attacker.
+
+This project watches Ethereum mainnet live and raises an alert the moment a dangerous delegation pattern shows up. It also scores every new Uniswap token pool for honeypot risk in the same dashboard.
+
+## What it watches
+
+| Pattern | Signal | Alert |
+| --- | --- | --- |
+| P1 mass sweeper | many EOAs delegate to the same contract in a short window | CRITICAL mass-delegation |
+| P2 batch phishing | a type-4 tx authorizes a new delegate and moves tokens out in the same tx | CRITICAL batch-phishing |
+| P3 delegated EOA called | a delegated EOA gets called by a first-time caller and tokens leave in the same tx | CRITICAL delegated-eoa |
+| P4 unguarded executor | a delegate exposes a generic execute function anyone can call | HIGH executor-exposure, CRITICAL if it runs as an admin |
+| P5 mass authorization | one tx carries many authorizations for one EOA to a new delegate | CRITICAL mass-authorization |
+| P7 future-deposit trap | delegation to a known sweeper contract, even on a zero-balance EOA | HIGH at detection time |
+| Honeypot detector | new Uniswap V2/V3 pools, static checks plus buy/sell simulation plus GoPlus | SAFE / RISKY / HONEYPOT, score 0-100 |
+
+P6 (the same authorization replayed on another chain) is a known follow-up. This build watches one chain only, so P6 is not covered yet.
+
+## Why this exists
+
+- Binance, 29 Oct 2026: about $6.3 billion left hot wallets on ten chains. On Ethereum, one transaction carried 50 EIP-7702 authorizations for a single wallet, all pointing at one freshly deployed sweeper, and about $2.5 billion moved in one call.
+- 30 Nov 2026: a user lost 120.06 USDT on BNB Chain after their wallet was delegated without them remembering it. The attacker called the wallet with swap calldata and the delegated code executed it.
+- The free tools that exist today only check one address when you ask. None of them watches the chain and alerts you by itself, and none combines EIP-7702 alerts with a honeypot detector. This one does both, in one dashboard.
+
+## Run it (under 15 minutes)
+
+Requirements: Node.js 22 or newer. No API keys, no wallet, no funds. Everything is read-only.
+
+```bash
+git clone https://github.com/gunrflxtion/anti-eip7702.git
+cd anti-eip7702
+cp .env.example .env
+npm install
+npm start
+```
+
+Open http://localhost:3000. The dashboard shows the live audit feed and the EIP-7702 alert panel. The `.env` file only holds public RPC URLs and a port number. Never put a private key or seed phrase in it.
+
+## API
+
+- `GET /api/health`
+- `GET /api/audits` - recent token audits, newest first
+- `GET /api/audits/:address` - one audit
+- `POST /api/audit` with `{"address": "0x..."}` - audit one token on demand
+- `GET /api/events` - live feed (server-sent events)
+- `GET /api/eip7702-alerts?limit=50` - newest delegation alerts
+- `POST /api/check-delegation` with `{"address": "0x..."}` - check one address for delegation (read-only; saves nothing when the address is not delegated)
+
+## How alerts are decided
+
+- A delegation is read from the account code: `0xef0100` followed by the delegate address.
+- Levels, highest first: mass-delegation (CRITICAL), mass-authorization (CRITICAL), batch phishing (CRITICAL), first-time-caller drain (CRITICAL), known sweeper (HIGH), generic executor (HIGH), fresh unverified delegate (HIGH), otherwise MEDIUM.
+- Denylist: the drainer from the 30 Nov 2026 case and the Binance Oct 2026 operator. Any call from a denylisted address to a delegated EOA is CRITICAL.
+- Known executors: the Uniswap Universal Router, SwapRouter02, and V3 SwapRouter. Delegating to one is HIGH because it can run arbitrary calldata as the EOA.
+- Known sweeper: the Binance Oct 2026 sweeper contract. Delegating to it is HIGH the moment it is seen, even if the EOA holds nothing yet.
+- P4 uses a simple heuristic: if the delegate bytecode contains the `execute(address,uint256,bytes)` selector, the delegate can run arbitrary calls. That alone does not prove access control is missing, it only flags the shape. See `REPORT-eip7702.md` for the full coverage table and the honest limits.
+
+## What it does NOT do
+
+- No Etherscan verification, and no bytecode pattern matching beyond the generic-execute selector heuristic above.
+- No cross-chain checks (P6).
+- No automatic mitigation: it alerts, it never blocks or reverses transactions, and it never moves funds.
+- No USD pricing: dollar figures in alerts come from the caller, the module does not fetch prices.
+- No historical backfill: the watcher only processes blocks from startup forward.
+
+## Tests
+
+```bash
+npm test
+```
+
+56 tests, all with mocked clients, no live RPC. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
+
+## License
+
+MIT
