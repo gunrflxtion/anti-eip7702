@@ -6,6 +6,30 @@ One signature can hand your wallet to someone else's contract. That is what EIP-
 
 This project watches Ethereum mainnet live and raises an alert the moment a dangerous delegation pattern shows up. It also scores every new Uniswap token pool for honeypot risk in the same dashboard.
 
+## Two modes
+
+| | Engine only (default) | Agents on (`MODE=agents`) |
+| --- | --- | --- |
+| What runs | The deterministic rule engine watches the chain and pushes alerts to the live feed. | The same engine, plus three demo wallet agents that evaluate every alert against their own policy. |
+| Decisions | Alert levels only (CRITICAL, HIGH, MEDIUM, LOW). | Each agent returns ALLOW, WARN, or BLOCK, with a headline, the rules that fired, and the action its policy allows. |
+| LLM | Not used. | Optional explainer only. It rewords the engine decision in plain language; it never changes the decision or the action. With no `EXPLAINER_API_URL` set, agents fall back to a template and the source is reported as `fallback`, which is the same decision the engine made. |
+| Dashboard | EIP-7702 alerts tab and the Bonus scanner tab. | Same, plus a "My Agents" panel with each agent, a short summary of its policy, its last decision, the action, and the source (engine, llm, or fallback). |
+
+Router semantics: one agent is one policy profile, and the feed is chain-wide, so every policy evaluates every event. In the demo the same delegation is evaluated three different ways at once; that is the point of the demo. In real use you register your own wallet, and decisions by other agents about addresses that are not yours still show up because the feed is chain-wide. The dashboard groups decisions per agent. Filtering by address is out of scope for this build.
+
+`verified` means only one thing: the delegate address is on the known-good allowlist in `src/eip7702Alert.ts` (Base EIP7702Proxy, MetaMask DeleGator, Calibur, Kernel), each entry checked against a public deployment list and against `eth_getCode` on mainnet. Anything else is written as "verification status unknown", not "unverified", because without an Etherscan API key there is no other honest source of verification. A delegate on the denylist is a different case and is named as such.
+
+### What the modes do not do
+
+Engine mode watches and alerts. It does not judge whether a delegation is safe for your wallet, and it does not stop anything. A CRITICAL alert is a warning, not protection.
+
+Agents mode adds a judgment per wallet policy, but ALLOW, WARN, and BLOCK are labels, not on-chain effects. Nothing is revoked, paused, or moved. REVOKE, PAUSE_DEPOSITS, and MOVE_FUNDS are action names a policy allows, not transactions this code sends. No seed policy uses MOVE_FUNDS. The agent holds no private key and cannot sign anything.
+
+The three seed agents are demos with demo addresses, not your wallets. A custom agent lives only in the in-memory registry and is gone when the server restarts.
+
+The explainer LLM only writes prose. Its wording can be imprecise, but the decision, the action, and the confidence always come from the deterministic engine. With no explainer URL configured, every explanation is the fallback template, which is the same decision in plainer words.
+
+
 ## What it watches
 
 | Pattern | Signal | Alert |
@@ -63,29 +87,6 @@ Open http://localhost:3000. The dashboard opens on the EIP-7702 alert tab; the h
 - `POST /api/check-delegation` with `{"address": "0x..."}` - check one address for delegation (read-only; saves nothing when the address is not delegated)
 - `GET /api/agents` - demo wallet agents and the last decision per agent (agents mode only)
 - `GET /api/agent-decisions?limit=50` - newest agent decisions (agents mode only)
-
-## Two modes
-
-| | Engine only (default) | Agents on (`MODE=agents`) |
-| --- | --- | --- |
-| What runs | The deterministic rule engine watches the chain and pushes alerts to the live feed. | The same engine, plus three demo wallet agents that evaluate every alert against their own policy. |
-| Decisions | Alert levels only (CRITICAL, HIGH, MEDIUM, LOW). | Each agent returns ALLOW, WARN, or BLOCK, with a headline, the rules that fired, and the action its policy allows. |
-| LLM | Not used. | Optional explainer only. It rewords the engine decision in plain language; it never changes the decision or the action. With no `EXPLAINER_API_URL` set, agents fall back to a template and the source is reported as `fallback`, which is the same decision the engine made. |
-| Dashboard | EIP-7702 alerts tab and the Bonus scanner tab. | Same, plus a "My Agents" panel with each agent, a short summary of its policy, its last decision, the action, and the source (engine, llm, or fallback). |
-
-Router semantics: one agent is one policy profile, and the feed is chain-wide, so every policy evaluates every event. In the demo the same delegation is evaluated three different ways at once; that is the point of the demo. In real use you register your own wallet, and decisions by other agents about addresses that are not yours still show up because the feed is chain-wide. The dashboard groups decisions per agent. Filtering by address is out of scope for this build.
-
-`verified` means only one thing: the delegate address is on the known-good allowlist in `src/eip7702Alert.ts` (Base EIP7702Proxy, MetaMask DeleGator, Calibur, Kernel), each entry checked against a public deployment list and against `eth_getCode` on mainnet. Anything else is written as "verification status unknown", not "unverified", because without an Etherscan API key there is no other honest source of verification. A delegate on the denylist is a different case and is named as such.
-
-### What the modes do not do
-
-Engine mode watches and alerts. It does not judge whether a delegation is safe for your wallet, and it does not stop anything. A CRITICAL alert is a warning, not protection.
-
-Agents mode adds a judgment per wallet policy, but ALLOW, WARN, and BLOCK are labels, not on-chain effects. Nothing is revoked, paused, or moved. REVOKE, PAUSE_DEPOSITS, and MOVE_FUNDS are action names a policy allows, not transactions this code sends. No seed policy uses MOVE_FUNDS. The agent holds no private key and cannot sign anything.
-
-The three seed agents are demos with demo addresses, not your wallets. A custom agent lives only in the in-memory registry and is gone when the server restarts.
-
-The explainer LLM only writes prose. Its wording can be imprecise, but the decision, the action, and the confidence always come from the deterministic engine. With no explainer URL configured, every explanation is the fallback template, which is the same decision in plainer words.
 
 ## Notifications
 
