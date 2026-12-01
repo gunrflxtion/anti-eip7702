@@ -77,7 +77,15 @@ Router semantics: one agent is one policy profile, and the feed is chain-wide, s
 
 `verified` means only one thing: the delegate address is on the known-good allowlist in `src/eip7702Alert.ts` (Base EIP7702Proxy, MetaMask DeleGator, Calibur, Kernel), each entry checked against a public deployment list and against `eth_getCode` on mainnet. Anything else is written as "verification status unknown", not "unverified", because without an Etherscan API key there is no other honest source of verification. A delegate on the denylist is a different case and is named as such.
 
-Honest limits: there is no per-address policy outside the in-memory registry, so a custom agent disappears on restart; there is no automatic on-chain action, an agent only names the action its policy allows. The three seed agent addresses are demo addresses.
+### What the modes do not do
+
+Engine mode watches and alerts. It does not judge whether a delegation is safe for your wallet, and it does not stop anything. A CRITICAL alert is a warning, not protection.
+
+Agents mode adds a judgment per wallet policy, but ALLOW, WARN, and BLOCK are labels, not on-chain effects. Nothing is revoked, paused, or moved. REVOKE, PAUSE_DEPOSITS, and MOVE_FUNDS are action names a policy allows, not transactions this code sends. No seed policy uses MOVE_FUNDS. The agent holds no private key and cannot sign anything.
+
+The three seed agents are demos with demo addresses, not your wallets. A custom agent lives only in the in-memory registry and is gone when the server restarts.
+
+The explainer LLM only writes prose. Its wording can be imprecise, but the decision, the action, and the confidence always come from the deterministic engine. With no explainer URL configured, every explanation is the fallback template, which is the same decision in plainer words.
 
 ## Notifications
 
