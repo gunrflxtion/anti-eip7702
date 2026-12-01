@@ -10,7 +10,7 @@ import { analyzeToken } from './analyzer.js';
 import { simulateTrade } from './simulator.js';
 import { scoreAudit } from './scorer.js';
 import type { Audit, Eip7702Alert, AlertLevel } from './types.js';
-import { checkDelegation, assessDelegationLevel } from './eip7702Alert.js';
+import { checkDelegation, assessDelegationLevel, isKnownGoodDelegate } from './eip7702Alert.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -34,6 +34,24 @@ const sseClients = new Set<ServerResponse>();
 
 function broadcast(audit: Audit): void {
   const data = `data: ${JSON.stringify(audit)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(data);
+    } catch {
+      // Client disconnected, will be cleaned up on close
+    }
+  }
+}
+
+// SSE wire format for the live feed on /api/events.
+// Audits arrive with no event field, just `data: {...}`, so the
+// dashboard onmessage handler keeps treating them as audits.
+// EIP-7702 alerts arrive as a named event instead, so the client
+// can tell them apart without parsing the payload first:
+//   event: eip7702-alert
+//   data: {"id":"tx:0x...:0x...","level":"high","kind":"delegation","eoa":"0x...","delegate":"0x...","reason":"...","txHash":"0x...","blockNumber":123,"createdAt":"..."}
+export function broadcastAlert(alert: Eip7702Alert): void {
+  const data = `event: eip7702-alert\ndata: ${JSON.stringify(alert)}\n\n`;
   for (const client of sseClients) {
     try {
       client.write(data);
@@ -330,6 +348,9 @@ async function handleCheckDelegation(req: IncomingMessage, res: ServerResponse):
     if (massDelegationAlert) {
       level = 'critical';
       reason = `Mass delegation detected: ${delegate} has ${massDelegationAlert.reason}`;
+    } else if (isKnownGoodDelegate(delegate)) {
+      level = 'low';
+      reason = `Delegate ${delegate} is on the allowlist of known good delegates (for example Coinbase or MetaMask wallets), so this delegation looks like a normal wallet setup and needs no action`;
     } else {
       // On-demand check: no window history, fresh/unverified delegate = HIGH
       const assessment = assessDelegationLevel({

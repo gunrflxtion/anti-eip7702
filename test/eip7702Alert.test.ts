@@ -12,6 +12,8 @@ import {
   KNOWN_EXECUTORS,
   isKnownSweeper,
   KNOWN_SWEEPERS,
+  KNOWN_GOOD_DELEGATES,
+  isKnownGoodDelegate,
   assessMassAuthorization,
   assessBatchPhishing,
   hasGenericExecuteSelector,
@@ -938,5 +940,365 @@ describe('eip7702Alert - drain log shapes', () => {
 
     const drain = savedAlerts.filter((a) => a.kind === 'delegated-eoa');
     assert.strictEqual(drain.length, 0);
+  });
+});
+
+describe('eip7702Alert - lane A fixes (sliding window, data-first amount, chainId 0, allowlist)', () => {
+  const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const CALLER = '0x5555555555555555555555555555555555555555';
+  const FRESH_DELEGATE = '0x2222222222222222222222222222222222222222';
+
+  let savedAlerts: Eip7702Alert[] = [];
+
+  beforeEach(async () => {
+    savedAlerts = [];
+  });
+
+  afterEach(async () => {
+    const { promises: fs } = await import('node:fs');
+    const path = (await import('node:path')).default;
+    const { fileURLToPath } = await import('node:url');
+    const DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
+    const ALERTS_FILE = path.join(DATA_DIR, 'eip7702-alerts.json');
+    try {
+      await fs.writeFile(ALERTS_FILE, '[]', 'utf8');
+    } catch {}
+  });
+
+  // Each tick returns the next head from `heads`; once exhausted it keeps
+  // returning the last head. heads[0] only initializes lastProcessedBlock.
+  function seqClient(blocks: Map<bigint, any>, heads: bigint[], overrides: any = {}) {
+    let tickCount = 0;
+    return createMockClient({
+      getBlockNumber: async () => heads[Math.min(tickCount++, heads.length - 1)],
+      getBlock: async ({ blockNumber: bn }: any) => blocks.get(bn) ?? { number: bn, transactions: [] },
+      ...overrides,
+    });
+  }
+
+  function runWatcher(client: any, windowBlocks = 100, massThreshold = 3) {
+    const watcher = createDelegationWatcher({
+      client,
+      pollIntervalMs: 10,
+      windowBlocks,
+      massThreshold,
+      onAlert: (alert: Eip7702Alert) => savedAlerts.push(alert),
+    });
+    watcher.start();
+    return watcher;
+  }
+
+  function authTx(hashByte: string, eoa: string, delegate: string, chainId?: number) {
+    return {
+      hash: '0x' + hashByte.repeat(32),
+      type: 'eip7702',
+      from: eoa,
+      authorizationList: [{ authority: eoa, address: delegate, ...(chainId !== undefined ? { chainId } : {}) }],
+    };
+  }
+
+  describe('P1 sliding window', () => {
+    test('3 EOAs in one window trigger mass, then the count drops below threshold after the window slides', async () => {
+      const eoaA = '0x00000000000000000000000000000000000000A1';
+      const eoaB = '0x00000000000000000000000000000000000000A2';
+      const eoaC = '0x00000000000000000000000000000000000000A3';
+      const eoaE = '0x00000000000000000000000000000000000000A5';
+      const blocks = new Map<bigint, any>([
+        [1000n, { number: 1000n, transactions: [authTx('a1', eoaA, FRESH_DELEGATE)] }],
+        [1001n, { number: 1001n, transactions: [authTx('a2', eoaB, FRESH_DELEGATE)] }],
+        [1002n, { number: 1002n, transactions: [authTx('a3', eoaC, FRESH_DELEGATE)] }],
+        [1200n, { number: 1200n, transactions: [authTx('a5', eoaE, FRESH_DELEGATE)] }],
+      ]);
+      const watcher = runWatcher(seqClient(blocks, [999n, 1002n, 1200n]));
+      await new Promise((r) => setTimeout(r, 400));
+      watcher.stop();
+
+      const mass = savedAlerts.filter((a) => a.kind === 'mass-delegation');
+      assert.strictEqual(mass.length, 1);
+      assert.strictEqual(mass[0].level, 'critical');
+      // After the window slid past blocks 1000-1002, only the block 1200
+      // EOA is still counted, so no second mass alert fired.
+      const stats = watcher.getDelegateStats(FRESH_DELEGATE);
+      assert.ok(stats);
+      assert.strictEqual(stats.eoaCount, 1);
+    });
+  });
+
+  describe('firstSeenRecently semantics', () => {
+    test('a delegate first seen 150 blocks ago is no longer HIGH for being new', async () => {
+      const eoaA = '0x00000000000000000000000000000000000000B1';
+      const eoaB = '0x00000000000000000000000000000000000000B2';
+      const eoaC = '0x00000000000000000000000000000000000000B3';
+      const blocks = new Map<bigint, any>([
+        [1000n, { number: 1000n, transactions: [authTx('b1', eoaA, FRESH_DELEGATE)] }],
+        [1090n, { number: 1090n, transactions: [authTx('b2', eoaB, FRESH_DELEGATE)] }],
+        [1150n, { number: 1150n, transactions: [authTx('b3', eoaC, FRESH_DELEGATE)] }],
+      ]);
+      const watcher = runWatcher(seqClient(blocks, [999n, 1000n, 1090n, 1150n]));
+      await new Promise((r) => setTimeout(r, 500));
+      watcher.stop();
+
+      const delegation = savedAlerts.filter((a) => a.kind === 'delegation');
+      const forB = delegation.find((a) => a.eoa === getAddress(eoaB));
+      const forC = delegation.find((a) => a.eoa === getAddress(eoaC));
+      assert.ok(forB);
+      assert.strictEqual(forB.level, 'high');
+      // At block 1150 the delegate was first seen 150 blocks ago, outside
+      // the 100-block window, so "first seen recently" no longer applies.
+      assert.ok(forC);
+      assert.strictEqual(forC.level, 'medium');
+      assert.ok(!forC.reason.includes('first seen'));
+    });
+  });
+
+  describe('P2 amount from data', () => {
+    function p2Client(receiptLogs: any[]) {
+      const victim = '0x00000000000000000000000000000000000000C2';
+      const txHash = '0x' + 'ee'.repeat(32);
+      const receipt = { logs: receiptLogs };
+      const blocks = new Map<bigint, any>([
+        [2000n, { number: 2000n, transactions: [authTx('ee', victim, FRESH_DELEGATE)] }],
+      ]);
+      return seqClient(blocks, [1999n, 2000n], { getTransactionReceipt: async () => receipt });
+    }
+
+    test('standard Transfer (amount in data, topics 0-2 only) with amount > 0 is CRITICAL', async () => {
+      const victim = '0x00000000000000000000000000000000000000C2';
+      const amount = 146551000000n;
+      const log = {
+        address: USDT_ADDRESS,
+        topics: [
+          TRANSFER_TOPIC,
+          '0x' + victim.slice(2).padStart(64, '0'),
+          '0x' + '9999999999999999999999999999999999999999',
+        ],
+        data: '0x' + amount.toString(16).padStart(64, '0'),
+        transactionHash: '0x' + 'ee'.repeat(32),
+      };
+      const watcher = runWatcher(p2Client([log]));
+      await new Promise((r) => setTimeout(r, 200));
+      watcher.stop();
+
+      const phish = savedAlerts.filter((a) => a.kind === 'batch-phishing');
+      assert.strictEqual(phish.length, 1);
+      assert.strictEqual(phish[0].level, 'critical');
+      assert.strictEqual(phish[0].eoa, getAddress(victim));
+    });
+
+    test('standard Transfer with amount 0 is NOT CRITICAL', async () => {
+      const victim = '0x00000000000000000000000000000000000000C2';
+      const log = {
+        address: USDT_ADDRESS,
+        topics: [
+          TRANSFER_TOPIC,
+          '0x' + victim.slice(2).padStart(64, '0'),
+          '0x' + '9999999999999999999999999999999999999999',
+        ],
+        data: '0x' + (0n).toString(16).padStart(64, '0'),
+        transactionHash: '0x' + 'ee'.repeat(32),
+      };
+      const watcher = runWatcher(p2Client([log]));
+      await new Promise((r) => setTimeout(r, 200));
+      watcher.stop();
+
+      const phish = savedAlerts.filter((a) => a.kind === 'batch-phishing');
+      assert.strictEqual(phish.length, 0);
+    });
+  });
+
+  describe('drain amount source', () => {
+    function drainClient(transferLog: any) {
+      const authBlockNumber = 1990n;
+      const attackBlockNumber = 2000n;
+      const txHash = '0x' + '5a'.repeat(32);
+      const blocks = new Map<bigint, any>([
+        [authBlockNumber, { number: authBlockNumber, transactions: [authTx('5b', VICTIM_EOA, UNIVERSAL_ROUTER)] }],
+        [attackBlockNumber, { number: attackBlockNumber, transactions: [{ hash: txHash, type: 'eip7702', from: CALLER, to: VICTIM_EOA, authorizationList: [] }] }],
+      ]);
+      return createMockClient({
+        getBlockNumber: async () => {
+          // ticks: init 1989, then 1990, then 2000
+          drainClientTick++;
+          if (drainClientTick === 1) return 1989n;
+          if (drainClientTick === 2) return 1990n;
+          return 2000n;
+        },
+        getBlock: async ({ blockNumber: bn }: any) => blocks.get(bn) ?? { number: bn, transactions: [] },
+        getLogs: async ({ fromBlock, toBlock }: any) => {
+          if (fromBlock === attackBlockNumber && toBlock === attackBlockNumber) {
+            return [transferLog];
+          }
+          return [];
+        },
+        getTransaction: async ({ hash }: any) => (hash === txHash ? { hash: txHash, from: CALLER, to: VICTIM_EOA } : null),
+      });
+    }
+    let drainClientTick = 0;
+
+    async function runDrain(client: any) {
+      drainClientTick = 0;
+      const watcher = runWatcher(client);
+      await new Promise((r) => setTimeout(r, 300));
+      watcher.stop();
+    }
+
+    function stdTransferLog(data: string, topics3?: string) {
+      const topics: string[] = [
+        TRANSFER_TOPIC,
+        '0x' + VICTIM_EOA.slice(2).padStart(64, '0'),
+        '0x' + CALLER.slice(2).padStart(64, '0'),
+      ];
+      if (topics3) topics.push(topics3);
+      return {
+        address: USDT_ADDRESS,
+        topics,
+        data,
+        transactionHash: '0x' + '5a'.repeat(32),
+        blockNumber: 2000n,
+      };
+    }
+
+    test('data wins over topics[3] when both carry a value', async () => {
+      const fromData = 120060000n;
+      const fromTopic = 999n;
+      const log = stdTransferLog(
+        '0x' + fromData.toString(16).padStart(64, '0'),
+        '0x' + fromTopic.toString(16).padStart(64, '0'),
+      );
+      await runDrain(drainClient(log));
+
+      const drain = savedAlerts.filter((a) => a.kind === 'delegated-eoa');
+      assert.strictEqual(drain.length, 1);
+      assert.strictEqual(drain[0].level, 'critical');
+      assert.ok(drain[0].reason.includes(fromData.toString()));
+      assert.ok(!drain[0].reason.includes(`value: ${fromTopic.toString()}`));
+    });
+
+    test('topics[3] is used only when data is empty', async () => {
+      const fromTopic = 50000000n;
+      const log = stdTransferLog('0x', '0x' + fromTopic.toString(16).padStart(64, '0'));
+      await runDrain(drainClient(log));
+
+      const drain = savedAlerts.filter((a) => a.kind === 'delegated-eoa');
+      assert.strictEqual(drain.length, 1);
+      assert.strictEqual(drain[0].level, 'critical');
+      assert.ok(drain[0].reason.includes(fromTopic.toString()));
+    });
+  });
+
+  describe('chainId 0 (chain-agnostic authorization)', () => {
+    test('assessDelegationLevel: chainId 0 raises medium to high', () => {
+      const result = assessDelegationLevel({
+        delegate: FRESH_DELEGATE,
+        massCount: 1,
+        firstSeenRecently: false,
+        massThreshold: 3,
+        chainAgnostic: true,
+      });
+      assert.strictEqual(result.level, 'high');
+      assert.ok(result.reason.includes('chain-agnostic authorization (chainId=0, valid on every chain)'));
+    });
+
+    test('assessDelegationLevel: chainId 0 raises high to critical, critical stays critical', () => {
+      const highToCritical = assessDelegationLevel({
+        delegate: FRESH_DELEGATE,
+        massCount: 1,
+        firstSeenRecently: true,
+        massThreshold: 3,
+        chainAgnostic: true,
+      });
+      assert.strictEqual(highToCritical.level, 'critical');
+      assert.ok(highToCritical.reason.includes('chain-agnostic authorization (chainId=0, valid on every chain)'));
+
+      const staysCritical = assessDelegationLevel({
+        delegate: FRESH_DELEGATE,
+        massCount: 3,
+        firstSeenRecently: false,
+        massThreshold: 3,
+        chainAgnostic: true,
+      });
+      assert.strictEqual(staysCritical.level, 'critical');
+    });
+
+    test('watcher: authorization with chainId 0 bumps the delegation alert one level', async () => {
+      const eoaA = '0x00000000000000000000000000000000000000D1';
+      const eoaB = '0x00000000000000000000000000000000000000D2';
+      const blocks = new Map<bigint, any>([
+        [1000n, { number: 1000n, transactions: [authTx('d1', eoaA, FRESH_DELEGATE, 1)] }],
+        [1001n, { number: 1001n, transactions: [authTx('d2', eoaB, FRESH_DELEGATE, 0)] }],
+      ]);
+      const watcher = runWatcher(seqClient(blocks, [999n, 1000n, 1001n]));
+      await new Promise((r) => setTimeout(r, 300));
+      watcher.stop();
+
+      const delegation = savedAlerts.filter((a) => a.kind === 'delegation');
+      const forB = delegation.find((a) => a.eoa === getAddress(eoaB));
+      assert.ok(forB);
+      // Base level would be high (first seen 1 block ago); chainId 0
+      // bumps it to critical.
+      assert.strictEqual(forB.level, 'critical');
+      assert.ok(forB.reason.includes('chain-agnostic authorization (chainId=0, valid on every chain)'));
+    });
+  });
+
+  describe('KNOWN_GOOD_DELEGATES allowlist', () => {
+    test('allowlist holds the two verified smart-account delegates', () => {
+      assert.strictEqual(KNOWN_GOOD_DELEGATES.length, 2);
+      assert.ok(KNOWN_GOOD_DELEGATES.includes('0x7702cb554e6bFb442cb743A7dF23154544a7176C'));
+      assert.ok(KNOWN_GOOD_DELEGATES.includes('0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B'));
+    });
+
+    test('isKnownGoodDelegate matches case-insensitively, rejects others', () => {
+      for (const d of KNOWN_GOOD_DELEGATES) {
+        assert.strictEqual(isKnownGoodDelegate(d), true);
+        assert.strictEqual(isKnownGoodDelegate(d.toLowerCase()), true);
+      }
+      assert.strictEqual(isKnownGoodDelegate(FRESH_DELEGATE), false);
+      assert.strictEqual(isKnownGoodDelegate(VICTIM_EOA), false);
+    });
+
+    test('assessDelegationLevel: allowlisted delegate never rises above LOW', () => {
+      const delegate = KNOWN_GOOD_DELEGATES[0];
+      const massAndNew = assessDelegationLevel({
+        delegate,
+        massCount: 5,
+        firstSeenRecently: true,
+        massThreshold: 3,
+        delegateIsKnownGood: true,
+      });
+      assert.strictEqual(massAndNew.level, 'low');
+
+      const withChainAgnostic = assessDelegationLevel({
+        delegate,
+        massCount: 1,
+        firstSeenRecently: true,
+        massThreshold: 3,
+        chainAgnostic: true,
+        delegateIsKnownGood: true,
+      });
+      assert.strictEqual(withChainAgnostic.level, 'low');
+    });
+
+    test('watcher: delegation to an allowlisted delegate stays LOW, even at mass scale', async () => {
+      const proxy = KNOWN_GOOD_DELEGATES[0];
+      const eoas = ['0x00000000000000000000000000000000000000E1', '0x00000000000000000000000000000000000000E2', '0x00000000000000000000000000000000000000E3'];
+      const blocks = new Map<bigint, any>([
+        [1000n, { number: 1000n, transactions: [authTx('e1', eoas[0], proxy)] }],
+        [1001n, { number: 1001n, transactions: [authTx('e2', eoas[1], proxy)] }],
+        [1002n, { number: 1002n, transactions: [authTx('e3', eoas[2], proxy)] }],
+      ]);
+      const watcher = runWatcher(seqClient(blocks, [999n, 1002n]));
+      await new Promise((r) => setTimeout(r, 300));
+      watcher.stop();
+
+      const delegation = savedAlerts.filter((a) => a.kind === 'delegation');
+      assert.strictEqual(delegation.length, 3);
+      for (const alert of delegation) {
+        assert.strictEqual(alert.level, 'low');
+      }
+      const mass = savedAlerts.filter((a) => a.kind === 'mass-delegation');
+      assert.strictEqual(mass.length, 1);
+      assert.strictEqual(mass[0].level, 'low');
+    });
   });
 });

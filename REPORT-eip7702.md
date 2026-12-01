@@ -56,6 +56,8 @@ Priority order (highest first):
 - **No historical backfill**: Watcher only processes blocks from startup forward; it does not scan past blocks.
 - **No cross-chain awareness**: Hardcoded to Ethereum mainnet executor addresses; BNB Chain / other chains would need separate configuration.
 - **No automatic mitigation**: Alerts are emitted via `onAlert` callback and persisted to `data/eip7702-alerts.json`; no transaction blocking or reversal.
+- **No per-address policy**: There is no way to mark one address as expected or safe. The only suppression is the global `KNOWN_GOOD_DELEGATES` allowlist (two verified vendor delegates, see the lane A section below). A user who deliberately delegates to an unusual contract will keep getting alerts for it. Per-address allow/deny rules are follow-up work, not hidden scope.
+- **No automatic action on alerts**: Nothing is revoked, blocked, or re-delegated when an alert fires. The module only watches and alerts; any response is the operator's job. That is follow-up work, not a missing feature we forgot to mention.
 
 ## Test Results
 
@@ -92,17 +94,19 @@ The first version of this module only covered P1 (mass sweeper) and P3
 (delegated EOA called by a third party). Drain cases do not all look the
 same, so four more patterns were added. P6 stays out of scope (see below).
 
-### Coverage table
+### Coverage table (status after lane A + lane B fixes, 1 Dec 2026)
 
-| Pattern | Case | Detector | Level |
-| --- | --- | --- | --- |
-| P1 mass sweeper | CrimeEnjoyor cohort, May-Dec 2025, $12M+, 15,000+ wallets | count distinct EOAs per delegate per window | CRITICAL mass-delegation |
-| P2 batch phishing | Inferno Drainer, 24 May 2025, $146,551; fake-Uniswap batch cases, Aug 2025 | type-4 tx authorizes a new delegate AND the receipt shows a token Transfer out of the EOA in the same tx | CRITICAL batch-phishing |
-| P3 delegated EOA called | @cipherr_exe, 30 Nov 2026, 120.06 USDT, BNB Chain | tracked delegated EOA + Transfer log + caller from the tx | CRITICAL delegated-eoa |
-| P4 unguarded executor | QNT reserve pool, 28 Apr 2026, 1,974.5 QNT | delegate bytecode contains the generic execute selector | HIGH executor-exposure; CRITICAL if a batch runs as the admin |
-| P5 mass authorization | Binance, 29 Oct 2026, 50 authorizations, ~$2.5B ETH leg | authorizations grouped per EOA per tx; count far above 1 to a new delegate | CRITICAL mass-authorization |
-| P7 future-deposit trap | CrimeEnjoyor, ~79,000 delegations to near-zero EOAs | delegate is a known sweeper; fires at detection time, balance recorded | HIGH delegation (zero balance noted in the reason) |
-| P6 cross-chain replay | OAK, arXiv 2512.12174 | NOT BUILT. This module watches one chain (Ethereum mainnet). Logged as a follow-up in the README. | n/a |
+| Pattern | Case | Detector | Level | Status |
+| --- | --- | --- | --- | --- |
+| P1 mass sweeper | CrimeEnjoyor cohort, May-Dec 2025, $12M+, 15,000+ wallets | count distinct EOAs per delegate per sliding window | CRITICAL mass-delegation | Sliding window (lane A): only EOAs inside the window count, stale entries pruned. Allowlisted delegates never rise above LOW. |
+| P2 batch phishing | Inferno Drainer, 24 May 2025, $146,551; fake-Uniswap batch cases, Aug 2025 | type-4 tx authorizes a new delegate AND the receipt shows a token Transfer out of the EOA in the same tx | CRITICAL batch-phishing | Amount read from log `data` first (lane A fix); a zero-amount log no longer fires. |
+| P3 delegated EOA called | @cipherr_exe, 30 Nov 2026, 120.06 USDT, BNB Chain | tracked delegated EOA + Transfer log + caller from the tx | CRITICAL delegated-eoa | Amount from `data`, self-emitted logs skipped (finisher fix); caller-pair timing fixed so a first-time caller in the same block is CRITICAL. |
+| P4 unguarded executor | QNT reserve pool, 28 Apr 2026, 1,974.5 QNT | delegate bytecode contains the generic execute selector | HIGH executor-exposure; CRITICAL if a batch runs as the admin | Heuristic only: the selector proves the delegate CAN run arbitrary calls, not that access control is missing. See "What P4 does NOT do" below. |
+| P5 mass authorization | Binance, 29 Oct 2026, 50 authorizations, ~$2.5B ETH leg | authorizations grouped per EOA per tx; count far above 1 to a new delegate | CRITICAL mass-authorization | Threshold 5 per EOA per tx (a normal upgrade carries exactly 1). |
+| P7 future-deposit trap | CrimeEnjoyor, ~79,000 delegations to near-zero EOAs | delegate is a known sweeper; fires at detection time, balance recorded | HIGH delegation (zero balance noted in the reason) | Fires at detection time, no outflow needed. |
+| P6 cross-chain replay | OAK, arXiv 2512.12174 | NOT BUILT. This module watches one chain (Ethereum mainnet). Logged as a follow-up in the README. | n/a | Not covered. A chainId 0 authorization (valid on every chain) now bumps the alert one level (lane A) and says so in the reason, but that is a warning, not cross-chain detection. |
+
+Live delivery (lane B): audits still arrive on `/api/events` with no event field; EIP-7702 alerts arrive as a named `eip7702-alert` SSE event, and the dashboard listens for it. If SSE drops, the dashboard polls `/api/eip7702-alerts` as well as `/api/audits`.
 
 ### New exports
 
@@ -201,3 +205,117 @@ Two defects only showed up against real mainnet data, not mocks.
    JSON file and silently dropped all but one alert during bursts. Fixed:
    `saveEip7702Alert` and `saveAudit` in `src/store.ts` are now serialized
    through a promise chain.
+
+## Lane A fixes (1 Dec 2026, uncommitted working tree)
+
+Six fixes landed in `src/eip7702Alert.ts`, with 13 new tests in
+`test/eip7702Alert.test.ts`. No signature was broken: `assessDelegationLevel`
+only gained two optional parameters (`chainAgnostic`, `delegateIsKnownGood`),
+so the `server.ts` caller keeps working unchanged.
+
+1. Sliding P1 window. `delegateStats` now keeps `eoaMap: Map<eoa, firstSeenBlock>`
+   instead of a plain set. Every time a delegate is touched, EOAs whose first
+   delegation fell before `windowStartBlock` are pruned, and when the map
+   empties the delegate entry is dropped so `firstSeenBlock` resets. `massCount`
+   counts only EOAs inside the window, `massId` stays per window, and
+   `getDelegateStats` reports the in-window count (it uses the last block the
+   watcher processed).
+2. `firstSeenRecently` now means the delegate was first seen within
+   `windowBlocks` of the current block (`blockNumber - firstSeenBlock <
+   windowBlocks`). A delegate first seen 150 blocks ago no longer counts as
+   new just because this process sees it again.
+3. Amount from data first. A shared `readTransferAmount` helper reads
+   `BigInt(log.data)` first and only falls back to `topics[3]` when data is
+   empty, zero, or unparsable. Both the P2 batch-phishing check and the P3
+   drain check use it, so standard ERC-20 Transfers (amount in data, only
+   from/to indexed) are now caught, and a zero-amount log no longer fires.
+4. chainId 0. `processBlock` reads `auth.chainId` (0 means valid on every
+   chain) and passes `chainAgnostic` into `assessDelegationLevel`, which
+   raises the level one step (medium to high, high to critical, critical
+   stays) and appends "chain-agnostic authorization (chainId=0, valid on
+   every chain)" to the reason.
+5. Allowlist `KNOWN_GOOD_DELEGATES` with `isKnownGoodDelegate` (exported,
+   case-insensitive, checksummed). A delegate on the list never rises above
+   LOW, not even for mass delegation, a first sighting, or chainId 0. The
+   watcher passes the flag through for single and mass alerts.
+6. Tests. New suite "lane A fixes" covers: mass firing inside one window
+   then dropping below threshold after the window slides; a delegate first
+   seen 150 blocks ago dropping to MEDIUM; P2 CRITICAL for a standard
+   Transfer with amount above zero and silence for amount zero; drain
+   reading the amount from data when both sources are present and from
+   topics[3] only when data is empty; chainId 0 bumping one level in the
+   pure function and in the watcher; allowlisted delegates staying LOW at
+   mass scale.
+
+### Allowlist: admitted (verified both ways, 1 Dec 2026)
+
+| Address | What it is | Public source | eth_getCode on mainnet (ethereum.publicnode.com) |
+|---------|-----------|---------------|--------------------------------------------------|
+| `0x7702cb554e6bFb442cb743A7dF23154544a7176C` | Base/Coinbase EIP7702Proxy | base/eip-7702-proxy release v1.0.0 lists it as the `EIP7702Proxy` deployment; Base blog "Securing EIP-7702 Upgrades" says the proxy is designed to serve as the EIP-7702 delegate for an EOA; Etherscan mainnet shows verified contract name `EIP7702Proxy` | 3,318 bytes of code, starts `0x60806040` |
+| `0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B` | MetaMask EIP7702StatelessDeleGatorImpl | MetaMask/delegation-framework release v1.3.0 lists it as `EIP7702StatelessDeleGatorImpl`; the Feb 2025 diligence audit says an EOA sets `0xef0100 \|\| address` where the address refers to `EIP7702StatelessDeleGator` | 11,185 bytes of code, starts `0x60806040` |
+
+### Allowlist: candidates rejected (not admitted, with reasons)
+
+| Address | Why it looked plausible | Why it was rejected |
+|---------|------------------------|---------------------|
+| `0x00000110dcdedc9581cb5ecb8467282f2926534d` | Coinbase Smart Wallet implementation; code present on mainnet (17,694 bytes), Etherscan mainnet verified as `CoinbaseSmartWallet`, listed in coinbase/smart-wallet release v1.1.0 | Coinbase's own README warns: "Do not directly delegate to a Coinbase Smart Wallet implementation contract via EIP-7702. Delegating directly to an implementation can create a security vulnerability. Instead use the EIP7702Proxy pattern." Direct delegation to it is unsafe by the vendor's own guidance, so it must still raise alerts, not be suppressed. |
+| `0xdb9B1e94B5b69Df7e401DDbedE43491141047dB3` | MetaMask DelegationManager; code present on mainnet (11,503 bytes), official v1.3.0 deployment address | It is the delegation enforcement singleton that DeleGators call. It is never an EIP-7702 delegate target; EOAs delegate to `EIP7702StatelessDeleGator` instead. |
+| `0x48dBe696A4D990079e039489bA2053B36E8FFEC4` | MetaMask HybridDeleGatorImpl; code present on mainnet (20,203 bytes), official v1.3.0 deployment address | Proxy-based account implementation (UUPS). No public source shows it as an EIP-7702 delegate target; MetaMask's EIP-7702 path uses `EIP7702StatelessDeleGator`. |
+| `0x56a9EdB16a0105eb5a4C54f4C062e2868844f3A7` | MetaMask MultiSigDeleGatorImpl; code present on mainnet (16,949 bytes), official v1.3.0 deployment address | Same reason as HybridDeleGatorImpl: proxy-based account implementation, not the EIP-7702 delegate target. |
+
+### Verification (1 Dec 2026)
+
+- `npx tsc --noEmit`: clean, no errors.
+- `npx tsx --test test/eip7702Alert.test.ts`: 59 passed, 0 failed (13 new
+  lane A tests, 46 pre-existing tests untouched and still passing).
+- No commit or push made; changes are in the working tree only. `src/index.ts`
+  and `src/server.ts` show as modified in `git status`, but those edits belong
+  to the parallel lane, not this one.
+
+## Demo Anvil 50 otorisasi: bukti end-to-end (1 Des 2026)
+
+Skrip `demo/anvil-50-auth.sh` diuji end-to-end di VM (Foundry 1.9.0,
+Anvil chain 31337, watcher dari kode repo ini). Dua run berhasil penuh:
+
+Run 1 (08:37 WIB): sweeper 0xc7b465abd29bc76f0ab4f904e869e8e6792ec3df,
+type-4 tx 0x85becb04586daca72da5d4f11f0c7d798efe380cd5293c46e6718932596f2cba,
+status 1. Alert CRITICAL mass-authorization tercatat 08:37:28Z.
+
+Run 3 (08:40 WIB, setelah perbaikan skrip, dengan listener SSE
+terpasang selama demo): sweeper
+0x07980CEbdF795Bc8A540cd30F6044cB4BEC0f8ba, victim
+0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266, type-4 tx
+0x050585ed7d40cb75306668a941acf95dab89b2805c434ed783dc2c9aefc894e7,
+status 1. Kode korban sesudah transaksi:
+0xef010007980cebdf795bc8a540cd30f6044cb4bec0f8ba. Alert yang muncul:
+
+```json
+{
+  "id": "massauth:0x050585ed7d40cb75306668a941acf95dab89b2805c434ed783dc2c9aefc894e7:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "level": "critical",
+  "kind": "mass-authorization",
+  "eoa": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "delegate": "0x07980CEbdF795Bc8A540cd30F6044cB4BEC0f8ba",
+  "reason": "50 authorizations for one EOA in a single transaction to a newly seen delegate - mass-authorization pattern (Binance Oct 2026: 50 authorizations, sequential nonces, one sweeper)",
+  "txHash": "0x050585ed7d40cb75306668a941acf95dab89b2805c434ed783dc2c9aefc894e7",
+  "blockNumber": 2,
+  "createdAt": "2026-12-01T08:40:01.374Z"
+}
+```
+
+Bukti SSE live: selama run 3, satu client curl terhubung ke
+`/api/events` sebelum transaksi dikirim. Stream itu menerima DUA frame
+`event: eip7702-alert` secara live, tanpa reload: alert `delegation`
+HIGH (08:40:01.189Z) lalu alert `mass-authorization` CRITICAL
+(08:40:01.374Z). Jadi broadcast alert lewat SSE terbukti jalan,
+bukan hanya tersimpan di API.
+
+Pelajaran dari run 2 (gagal, 08:39 WIB): versi pertama skrip mematikan
+server dengan membunuh proses `npx` saja, tapi child `node` tetap hidup
+dan menahan port 3003, sehingga run berikutnya menabrak server lama
+yang menunjuk ke Anvil yang sudah mati dan jatuh ke fallback mainnet
+(drpc 429). Skrip diperbaiki: server dan Anvil dijalankan dengan
+`setsid` dan dimatikan per process group, ada pengecekan port 3003
+sebelum mulai, dan `RPC_URL_FALLBACK` dipatok ke Anvil yang sama supaya
+watcher gagal cepat bila Anvil mati, bukan diam-diam memantau mainnet.
+Run 3 membuktikan perbaikan itu: tidak ada proses tersisa sesudah demo.

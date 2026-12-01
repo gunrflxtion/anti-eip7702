@@ -24,7 +24,19 @@ P6 (the same authorization replayed on another chain) is a known follow-up. This
 
 - Binance, 29 Oct 2026: about $6.3 billion left hot wallets on ten chains. On Ethereum, one transaction carried 50 EIP-7702 authorizations for a single wallet, all pointing at one freshly deployed sweeper, and about $2.5 billion moved in one call.
 - 30 Nov 2026: a user lost 120.06 USDT on BNB Chain after their wallet was delegated without them remembering it. The attacker called the wallet with swap calldata and the delegated code executed it.
-- The free tools that exist today only check one address when you ask. None of them watches the chain and alerts you by itself, and none combines EIP-7702 alerts with a honeypot detector. This one does both, in one dashboard.
+- Most free checkers are on-demand; this one runs continuously from startup and pushes alerts to a live feed.
+- That needs one honest correction. Two tools already watch the chain and alert on their own: @globalmpc/hot-wallet-watch (free, MIT, watches block by block and pushes JSON alerts) and Chainitor (hosted, checks every 1-5 minutes, alerts to Slack, Telegram, email, or webhook). Both only watch wallets you register on a watchlist. This one has no watchlist: it watches the whole chain, so it can catch an attack on a wallet nobody registered, and it adds a 7-pattern taxonomy built from real incidents plus a honeypot detector in the same dashboard.
+
+## How it compares
+
+| Tool | Monitoring | Scope | Alerts | Price | Pattern taxonomy |
+| --- | --- | --- | --- | --- | --- |
+| @globalmpc/hot-wallet-watch | continuous, per block | wallets you register | JSON | free, MIT, self-hosted | none |
+| Chainitor | hosted, checks every 1-5 minutes | wallets you register | Slack, Telegram, email, webhook | hosted | none stated |
+| eip7702.app (Curvegrid) | on-demand only | one address per check | none, result on the page | free | none |
+| ANTI EIP-7702 (this project) | continuous from startup | whole chain, no watchlist | live feed in the dashboard (SSE) | free, MIT, self-hosted | 7 patterns from real incidents (P1-P5, P7; P6 cross-chain replay not covered) |
+
+The watchlist tools above are real and work. What they cannot do is find an attack on a wallet nobody registered. That is the gap this project fills, plus the honeypot detector in the same dashboard.
 
 ## Run it (under 15 minutes)
 
@@ -38,7 +50,7 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. The dashboard shows the live audit feed and the EIP-7702 alert panel. The `.env` file only holds public RPC URLs and a port number. Never put a private key or seed phrase in it.
+Open http://localhost:3000. The dashboard opens on the EIP-7702 alert tab; the honeypot detector lives under the "Bonus scanner" tab. The `.env` file only holds public RPC URLs and a port number. Never put a private key or seed phrase in it.
 
 ## API
 
@@ -46,7 +58,7 @@ Open http://localhost:3000. The dashboard shows the live audit feed and the EIP-
 - `GET /api/audits` - recent token audits, newest first
 - `GET /api/audits/:address` - one audit
 - `POST /api/audit` with `{"address": "0x..."}` - audit one token on demand
-- `GET /api/events` - live feed (server-sent events)
+- `GET /api/events` - live feed (server-sent events). Audits arrive with no event field; EIP-7702 alerts arrive as a named `eip7702-alert` event.
 - `GET /api/eip7702-alerts?limit=50` - newest delegation alerts
 - `POST /api/check-delegation` with `{"address": "0x..."}` - check one address for delegation (read-only; saves nothing when the address is not delegated)
 
@@ -73,7 +85,7 @@ Open http://localhost:3000. The dashboard shows the live audit feed and the EIP-
 npm test
 ```
 
-56 tests, all with mocked clients, no live RPC. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
+69 tests, all with mocked clients, no live RPC. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
 
 ## License
 

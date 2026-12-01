@@ -38,6 +38,22 @@ export function isKnownSweeper(address: string): boolean {
   return KNOWN_SWEEPERS.some((s) => getAddress(s) === normalized);
 }
 
+// Known good EIP-7702 delegate targets: audited smart-account
+// implementations that EOAs legitimately delegate to. Entries come ONLY
+// from the vendors own deployment lists, cross-checked with on-chain code
+// on Ethereum mainnet (eth_getCode via a public RPC, 1 Dec 2026).
+// A delegation to one of these is capped at LOW: mass-delegation counts,
+// new-delegate signals and chain-agnostic bumps do not apply.
+export const KNOWN_GOOD_DELEGATES: readonly string[] = [
+  '0x7702cb554e6bFb442cb743A7dF23154544a7176C', // Base/Coinbase EIP7702Proxy (base/eip-7702-proxy v1.0.0; Etherscan mainnet verified as EIP7702Proxy)
+  '0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B', // MetaMask EIP7702StatelessDeleGatorImpl (MetaMask/delegation-framework v1.3.0; the EIP-7702 delegation target of an EOA)
+] as const;
+
+export function isKnownGoodDelegate(address: string): boolean {
+  const normalized = getAddress(address);
+  return KNOWN_GOOD_DELEGATES.some((d) => getAddress(d) === normalized);
+}
+
 export function isDelegatedCode(code: string | null | undefined): boolean {
   return code?.startsWith(DELEGATION_PREFIX) ?? false;
 }
@@ -74,36 +90,43 @@ export function assessDelegationLevel(args: {
   massThreshold?: number;
   delegateIsExecutor?: boolean;
   delegateIsKnownSweeper?: boolean;
+  chainAgnostic?: boolean;
+  delegateIsKnownGood?: boolean;
 }): { level: AlertLevel; reason: string } {
   const threshold = args.massThreshold ?? 3;
-  if (args.massCount >= threshold) {
-    return {
-      level: 'critical',
-      reason: `${args.massCount} distinct EOAs delegated to this contract in a short window - mass-delegation pattern typical of drainers`,
-    };
+  let level: AlertLevel;
+  let reason: string;
+  if (args.delegateIsKnownGood) {
+    // Allowlisted smart-account implementation: never above LOW, even
+    // for mass delegation or a first sighting. A vetted delegate is not
+    // a drainer signal.
+    level = 'low';
+    reason = 'delegate is a known good smart-account implementation (allowlisted) - mass-delegation and new-delegate signals do not apply';
+  } else if (args.massCount >= threshold) {
+    level = 'critical';
+    reason = `${args.massCount} distinct EOAs delegated to this contract in a short window - mass-delegation pattern typical of drainers`;
+  } else if (args.delegateIsKnownSweeper) {
+    level = 'high';
+    reason = 'delegated to a known sweeper contract (Binance Oct 2026 sweeper) - any future deposit will be forwarded automatically; this fires at delegation time, even when the EOA balance is zero';
+  } else if (args.delegateIsExecutor) {
+    level = 'high';
+    reason = 'delegated to a generic executor (Uniswap router) - it can execute arbitrary calldata as the EOA';
+  } else if (args.firstSeenRecently) {
+    level = 'high';
+    reason = 'delegate contract first seen in recent blocks; verification status unknown (no Etherscan key configured)';
+  } else {
+    level = 'medium';
+    reason = 'EOA delegated to a previously seen contract';
   }
-  if (args.delegateIsKnownSweeper) {
-    return {
-      level: 'high',
-      reason: 'delegated to a known sweeper contract (Binance Oct 2026 sweeper) - any future deposit will be forwarded automatically; this fires at delegation time, even when the EOA balance is zero',
-    };
+  // chainId 0 authorizations are valid on every chain, so one signed
+  // authorization endangers the EOA everywhere. Raise one level, except
+  // for allowlisted delegates, which stay capped at LOW.
+  if (args.chainAgnostic && !args.delegateIsKnownGood) {
+    if (level === 'medium') level = 'high';
+    else if (level === 'high') level = 'critical';
+    reason += ' - chain-agnostic authorization (chainId=0, valid on every chain)';
   }
-  if (args.delegateIsExecutor) {
-    return {
-      level: 'high',
-      reason: 'delegated to a generic executor (Uniswap router) - it can execute arbitrary calldata as the EOA',
-    };
-  }
-  if (args.firstSeenRecently) {
-    return {
-      level: 'high',
-      reason: 'delegate contract first seen in recent blocks; verification status unknown (no Etherscan key configured)',
-    };
-  }
-  return {
-    level: 'medium',
-    reason: 'EOA delegated to a previously seen contract',
-  };
+  return { level, reason };
 }
 
 export function assessDelegatedCall(args: {
@@ -226,8 +249,33 @@ export function assessExecutorExposure(args: {
 }
 
 interface DelegateStats {
-  eoaSet: Set<string>;
+  // EOA -> block where that EOA first delegated to this delegate.
+  // Entries older than the sliding window are pruned whenever the
+  // delegate is touched, so the map only holds in-window EOAs.
+  eoaMap: Map<string, number>;
   firstSeenBlock: number | null;
+}
+
+// Amount of an ERC-20 Transfer log. A standard Transfer carries the
+// amount in `data` (only from/to are indexed); some non-standard tokens
+// index the amount as topics[3]. Read data first, fall back to
+// topics[3] only when data is empty, zero, or unparsable. Returns 0n
+// when neither source yields a usable amount.
+function readTransferAmount(log: any): bigint {
+  try {
+    if (log.data && log.data !== '0x') {
+      const fromData = BigInt(log.data);
+      if (fromData > 0n) return fromData;
+    }
+  } catch {
+    // Unparsable data: fall through to topics[3].
+  }
+  try {
+    if (log.topics?.[3]) return BigInt(log.topics[3]);
+  } catch {
+    // Unparsable topic: no usable amount.
+  }
+  return 0n;
 }
 
 interface TrackedEoa {
@@ -260,6 +308,7 @@ export function createDelegationWatcher(options: {
   } = options;
 
   let lastProcessedBlock: bigint | null = null;
+  let lastSeenBlock: number | null = null;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -282,6 +331,7 @@ export function createDelegationWatcher(options: {
     if (!block.transactions) return;
     const blockNumber = Number(block.number);
     const windowStartBlock = blockNumber - windowBlocks + 1;
+    lastSeenBlock = blockNumber;
 
     for (const tx of block.transactions) {
       if (tx.type === 'eip7702' && tx.authorizationList) {
@@ -306,15 +356,40 @@ export function createDelegationWatcher(options: {
             console.warn('[eip7702] Skipping malformed authorization in tx', tx.hash, err);
             continue;
           }
-          const stats = delegateStats.get(delegate) ?? { eoaSet: new Set(), firstSeenBlock: null };
+          // Sliding window: drop EOAs whose first delegation fell out
+          // of the window. When nothing is left in the window the
+          // delegate entry is dropped entirely, so firstSeenBlock
+          // resets and a later wave is judged on its own.
+          let stats = delegateStats.get(delegate);
+          if (stats) {
+            for (const [trackedEoa, firstBlock] of stats.eoaMap) {
+              if (firstBlock < windowStartBlock) stats.eoaMap.delete(trackedEoa);
+            }
+            if (stats.eoaMap.size === 0) {
+              delegateStats.delete(delegate);
+              stats = undefined;
+            }
+          }
+          if (!stats) {
+            stats = { eoaMap: new Map(), firstSeenBlock: null };
+            delegateStats.set(delegate, stats);
+          }
           const isNewDelegate = stats.firstSeenBlock === null;
           if (isNewDelegate) {
             stats.firstSeenBlock = blockNumber;
             newDelegatesInTx.add(delegate);
             newAuths.push({ eoa, delegate });
           }
-          stats.eoaSet.add(eoa);
-          delegateStats.set(delegate, stats);
+          if (!stats.eoaMap.has(eoa)) stats.eoaMap.set(eoa, blockNumber);
+          // "Recent" means first seen within windowBlocks of this block,
+          // not "first time this process saw it". A delegate first seen
+          // 150 blocks ago is not new just because it reappears now.
+          const firstSeenRecently = blockNumber - (stats.firstSeenBlock ?? blockNumber) < windowBlocks;
+          const massCount = stats.eoaMap.size;
+          // chainId 0 means the authorization is valid on every chain.
+          const authChainId = (auth as any)?.chainId;
+          const chainAgnostic = authChainId === 0 || authChainId === 0n;
+          const delegateIsKnownGood = isKnownGoodDelegate(delegate);
 
           const byEoa = authsByEoa.get(eoa) ?? { count: 0, delegate };
           byEoa.count += 1;
@@ -325,11 +400,13 @@ export function createDelegationWatcher(options: {
             seenSingleAlerts.add(singleId);
             let { level, reason } = assessDelegationLevel({
               delegate,
-              massCount: stats.eoaSet.size,
-              firstSeenRecently: isNewDelegate,
+              massCount,
+              firstSeenRecently,
               massThreshold,
               delegateIsExecutor: isKnownExecutor(delegate),
               delegateIsKnownSweeper: isKnownSweeper(delegate),
+              chainAgnostic,
+              delegateIsKnownGood,
             });
             // P7: a delegation to a known sweeper fires at detection time,
             // even on a zero-balance EOA. Record the balance as evidence.
@@ -360,17 +437,19 @@ export function createDelegationWatcher(options: {
             });
           }
 
-          if (stats.eoaSet.size >= massThreshold) {
+          if (massCount >= massThreshold) {
             const massId = `mass:${delegate}:${windowStartBlock}`;
             if (!seenMassAlerts.has(massId)) {
               seenMassAlerts.add(massId);
               const { level, reason } = assessDelegationLevel({
                 delegate,
-                massCount: stats.eoaSet.size,
+                massCount,
                 firstSeenRecently: false,
                 massThreshold,
                 delegateIsExecutor: isKnownExecutor(delegate),
                 delegateIsKnownSweeper: isKnownSweeper(delegate),
+                chainAgnostic,
+                delegateIsKnownGood,
               });
               void emitAlert({
                 id: massId,
@@ -437,11 +516,8 @@ export function createDelegationWatcher(options: {
                   const topics: string[] = l.topics ?? [];
                   if (!topics[0] || topics[0].toLowerCase() !== TRANSFER_TOPIC) return false;
                   if (!topics[1] || topics[1].toLowerCase() !== paddedFrom) return false;
-                  try {
-                    return topics[3] ? BigInt(topics[3]) > 0n : false;
-                  } catch {
-                    return false;
-                  }
+                  // Standard Transfer: amount lives in data, not topics[3].
+                  return readTransferAmount(l) > 0n;
                 });
                 const { level, reason } = assessBatchPhishing({
                   delegateIsNew: true,
@@ -575,12 +651,7 @@ export function createDelegationWatcher(options: {
         // carry address == eoa and are not token transfers out.
         const tokenContract = getAddress(log.address);
         if (tokenContract === eoa) continue;
-        let value = 0n;
-        try {
-          value = log.topics[3] ? BigInt(log.topics[3]) : log.data ? BigInt(log.data) : 0n;
-        } catch {
-          value = 0n;
-        }
+        const value = readTransferAmount(log);
 
         const pairKey = `${caller.toLowerCase()}:${eoa.toLowerCase()}`;
         const callerPreviouslyInteracted = seenCallerEoaPairs.has(pairKey);
@@ -663,7 +734,14 @@ export function createDelegationWatcher(options: {
     const normalized = getAddress(delegate);
     const stats = delegateStats.get(normalized);
     if (!stats) return null;
-    return { eoaCount: stats.eoaSet.size, firstSeenBlock: stats.firstSeenBlock };
+    // eoaCount counts only EOAs whose first delegation is inside the
+    // current window. Before any block is seen, count everything.
+    const windowStartBlock = lastSeenBlock === null ? -Infinity : lastSeenBlock - windowBlocks + 1;
+    let eoaCount = 0;
+    for (const firstBlock of stats.eoaMap.values()) {
+      if (firstBlock >= windowStartBlock) eoaCount++;
+    }
+    return { eoaCount, firstSeenBlock: stats.firstSeenBlock };
   }
 
   return { start, stop, getDelegateStats };

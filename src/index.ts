@@ -8,7 +8,7 @@ import { mainnet } from 'viem/chains';
 import { loadEnv } from './env.js';
 import { startListener, fetchRecentPairs } from './listener.js';
 import { runAudit } from './engine.js';
-import { createServer, broadcast } from './server.js';
+import { createServer, broadcast, broadcastAlert } from './server.js';
 import { createDelegationWatcher } from './eip7702Alert.js';
 
 loadEnv();
@@ -91,6 +91,7 @@ async function main(): Promise<void> {
     client,
     onAlert: (alert) => {
       console.log(`[eip7702] [${alert.level}] ${alert.kind} eoa=${alert.eoa ?? '-'} delegate=${alert.delegate} ${alert.reason}`);
+      broadcastAlert(alert);
     },
   });
   delegationWatcher.start();

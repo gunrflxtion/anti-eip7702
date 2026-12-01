@@ -1,4 +1,4 @@
-/* ANTI EIP-7702 — Dashboard Application */
+/* ANTI EIP-7702 - Dashboard Application */
 /* Vanilla JS + CSS, no frameworks, works offline except API calls */
 
 const API_BASE = '/api';
@@ -38,12 +38,32 @@ let isPolling = false;
 
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
+  setupTabs();
   loadInitialAudits();
   loadInitialAlerts();
   connectSSE();
   setupForm();
   setupDelegationForm();
 });
+
+// Tabs: switching only toggles visibility, feeds keep their DOM and state
+function setupTabs() {
+  const tabs = document.querySelectorAll('.tab');
+  const panels = document.querySelectorAll('.tab-panel');
+  tabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      tabs.forEach(t => {
+        t.classList.remove('active');
+        t.setAttribute('aria-selected', 'false');
+      });
+      panels.forEach(p => { p.hidden = true; });
+      tab.classList.add('active');
+      tab.setAttribute('aria-selected', 'true');
+      const panel = document.getElementById(tab.dataset.tab);
+      if (panel) panel.hidden = false;
+    });
+  });
+}
 
 // Load initial audits
 async function loadInitialAudits() {
@@ -95,6 +115,18 @@ function connectSSE() {
         console.error('SSE parse error:', err);
       }
     };
+
+    // Named EIP-7702 alert events: audits arrive with no event field
+    // (onmessage above), alerts arrive as `event: eip7702-alert`.
+    sse.addEventListener('eip7702-alert', (event) => {
+      try {
+        const alert = JSON.parse(event.data);
+        addAlertToFeed(alert);
+        updateAlertsEmptyState();
+      } catch (err) {
+        console.error('SSE alert parse error:', err);
+      }
+    });
     
     sse.onerror = () => {
       setStatus('error', 'Reconnecting...');
@@ -114,7 +146,10 @@ function connectSSE() {
 function startPollingFallback() {
   if (isPolling) return;
   isPolling = true;
-  pollTimer = setInterval(pollAudits, POLL_INTERVAL);
+  pollTimer = setInterval(() => {
+    pollAudits();
+    pollAlerts();
+  }, POLL_INTERVAL);
 }
 
 function stopPollingFallback() {
@@ -135,6 +170,18 @@ async function pollAudits() {
     updateEmptyState();
   } catch (err) {
     console.error('Polling error:', err);
+  }
+}
+
+async function pollAlerts() {
+  try {
+    const res = await fetch(`${API_BASE}/eip7702-alerts?limit=50`);
+    if (!res.ok) return;
+    const data = await res.json();
+    data.alerts.forEach(alert => addAlertToFeed(alert));
+    updateAlertsEmptyState();
+  } catch (err) {
+    console.error('Alerts polling error:', err);
   }
 }
 
