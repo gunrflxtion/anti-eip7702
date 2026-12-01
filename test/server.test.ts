@@ -2,7 +2,18 @@
 // token gate. Spins up a real server on an ephemeral port; no RPC.
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, getListenHost } from '../src/server.js';
+import { createServer, getListenHost, isValidBearerToken } from '../src/server.js';
+
+describe('isValidBearerToken', () => {
+  test('exact match passes, anything else fails', () => {
+    assert.strictEqual(isValidBearerToken('Bearer test-secret', 'test-secret'), true);
+    assert.strictEqual(isValidBearerToken('Bearer wrong', 'test-secret'), false);
+    assert.strictEqual(isValidBearerToken('Bearer test-secre', 'test-secret'), false);
+    assert.strictEqual(isValidBearerToken('Bearer test-secretx', 'test-secret'), false);
+    assert.strictEqual(isValidBearerToken('', 'test-secret'), false);
+    assert.strictEqual(isValidBearerToken('test-secret', 'test-secret'), false);
+  });
+});
 
 describe('getListenHost', () => {
   test('defaults to loopback', () => {
@@ -77,5 +88,15 @@ describe('POST token gate', () => {
       body: JSON.stringify({}),
     });
     assert.strictEqual(res.status, 400);
+  });
+
+  test('a body over the 1 MB cap gets 413', async () => {
+    delete process.env.DASHBOARD_TOKEN;
+    const res = await fetch(`${base}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'x'.repeat(1_000_001),
+    });
+    assert.strictEqual(res.status, 413);
   });
 });

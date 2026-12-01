@@ -163,6 +163,42 @@ describe('notifyAll level filter and cooldown', () => {
     clearNotifyCooldown();
   });
 
+  test('a failed send does not arm the cooldown', async () => {
+    clearNotifyCooldown();
+    let attempts = 0;
+    const notifier: Notifier = {
+      name: 'broken',
+      send: async () => {
+        attempts++;
+        throw new Error('channel down');
+      },
+    };
+    const event: NotifyEvent = { ...SAMPLE_EVENT, level: 'high', title: 'HIGH test', key: 'alert:0xabc' };
+    await notifyAll([notifier], event, { cooldownMs: 60000 });
+    await notifyAll([notifier], event, { cooldownMs: 60000 });
+    assert.strictEqual(attempts, 2);
+    clearNotifyCooldown();
+  });
+
+  test('the cooldown expires after its window', async () => {
+    clearNotifyCooldown();
+    let delivered = 0;
+    const notifier: Notifier = {
+      name: 'ok',
+      send: async () => {
+        delivered++;
+      },
+    };
+    const event: NotifyEvent = { ...SAMPLE_EVENT, level: 'high', title: 'HIGH test', key: 'alert:0xabc' };
+    await notifyAll([notifier], event, { cooldownMs: 50 });
+    await notifyAll([notifier], event, { cooldownMs: 50 });
+    assert.strictEqual(delivered, 1);
+    await new Promise((r) => setTimeout(r, 60));
+    await notifyAll([notifier], event, { cooldownMs: 50 });
+    assert.strictEqual(delivered, 2);
+    clearNotifyCooldown();
+  });
+
   test('buildNotifyOptionsFromEnv reads the level and cooldown', () => {
     assert.deepStrictEqual(buildNotifyOptionsFromEnv({}), { minLevel: 'low', cooldownMs: 0 });
     assert.deepStrictEqual(

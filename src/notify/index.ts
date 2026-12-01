@@ -76,8 +76,9 @@ export function buildNotifiersFromEnv(
 // Send one event to every notifier. Each channel is tried on its
 // own: a failure is logged and the rest still go out. This never
 // throws, so callers can fire it without awaiting.
-// The minimum-level filter and the per-key cooldown apply before any
-// channel is tried: a filtered or cooled-down event sends nothing.
+// The minimum-level filter applies before any channel is tried. The
+// per-key cooldown suppresses repeats only after a successful
+// delivery: a failed send must not arm it.
 export async function notifyAll(
   notifiers: Notifier[],
   event: NotifyEvent,
@@ -89,19 +90,32 @@ export async function notifyAll(
   if (rank < minRank) return;
 
   const cooldownMs = options.cooldownMs ?? 0;
+  const now = Date.now();
   if (cooldownMs > 0 && event.key && level !== 'critical') {
-    const now = Date.now();
+    // Drop entries older than the window, so the map cannot grow
+    // without bound over a long run with many distinct delegates.
+    for (const [key, sentAt] of lastSentByKey) {
+      if (now - sentAt >= cooldownMs) lastSentByKey.delete(key);
+    }
     const last = lastSentByKey.get(event.key);
     if (last !== undefined && now - last < cooldownMs) return;
-    lastSentByKey.set(event.key, now);
   }
 
+  let delivered = false;
   for (const notifier of notifiers) {
     try {
       await notifier.send(event);
+      delivered = true;
     } catch (error) {
       console.error(`[notify] ${notifier.name} failed:`, error);
     }
+  }
+
+  // Record the timestamp only after at least one channel actually
+  // delivered. A failed send leaves the key unrecorded, so the next
+  // identical event still gets its chance.
+  if (cooldownMs > 0 && event.key && level !== 'critical' && delivered) {
+    lastSentByKey.set(event.key, Date.now());
   }
 }
 

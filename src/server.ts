@@ -1,4 +1,5 @@
 import { createServer as createHttpServer, IncomingMessage, ServerResponse } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { createPublicClient, http, fallback, getAddress } from 'viem';
 import { loadEnv } from './env.js';
 import { mainnet } from 'viem/chains';
@@ -211,18 +212,12 @@ async function handleSSE(req: IncomingMessage, res: ServerResponse): Promise<voi
 }
 
 async function handleOnDemandAudit(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  let body = '';
-  for await (const chunk of req) {
-    body += chunk;
-  }
-
   let address: string;
   try {
-    const parsed = JSON.parse(body);
+    const parsed = JSON.parse(await readBody(req));
     address = parsed?.address;
-  } catch {
-    sendJson(res, 400, { error: 'invalid json' });
-    logRequest(req, 400);
+  } catch (error) {
+    sendBodyError(req, res, error);
     return;
   }
 
@@ -331,19 +326,12 @@ async function handleCheckDelegation(req: IncomingMessage, res: ServerResponse):
 
   // Also accept JSON body if query param is absent
   if (!address && req.method === 'POST') {
-    let body = '';
-    for await (const chunk of req) {
-      body += chunk;
-    }
-    if (body) {
-      try {
-        const parsed = JSON.parse(body);
-        address = parsed?.address ?? '';
-      } catch {
-        sendJson(res, 400, { error: 'invalid json' });
-        logRequest(req, 400);
-        return;
-      }
+    try {
+      const parsed = JSON.parse(await readBody(req));
+      address = parsed?.address ?? '';
+    } catch (error) {
+      sendBodyError(req, res, error);
+      return;
     }
   }
 
@@ -435,10 +423,51 @@ async function handleCheckDelegation(req: IncomingMessage, res: ServerResponse):
 
 async function readBody(req: IncomingMessage): Promise<string> {
   let body = '';
+  let size = 0;
   for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new BodyTooLargeError();
+    }
     body += chunk;
   }
   return body;
+}
+
+// Largest POST body the server accepts. Every legitimate request here
+// is a small JSON object (an address, an agent, one alert + decision),
+// so 1 MB leaves ample room while a runaway upload cannot grow the
+// process memory without bound.
+const MAX_BODY_BYTES = 1_000_000;
+
+class BodyTooLargeError extends Error {
+  constructor() {
+    super('request body too large');
+  }
+}
+
+// A body read can fail two ways: malformed JSON (400) or a body over
+// the cap (413). Both handlers share this so the distinction is made
+// in one place.
+function sendBodyError(req: IncomingMessage, res: ServerResponse, error: unknown): void {
+  if (error instanceof BodyTooLargeError) {
+    sendJson(res, 413, { error: 'request body too large' });
+    logRequest(req, 413);
+  } else {
+    sendJson(res, 400, { error: 'invalid json' });
+    logRequest(req, 400);
+  }
+}
+
+// Constant-time token comparison, so the check does not leak how much
+// of a wrong token matches. timingSafeEqual throws when the buffers
+// differ in length, hence the length check first.
+export function isValidBearerToken(auth: string, token: string): boolean {
+  const expected = `Bearer ${token}`;
+  const authBuf = Buffer.from(auth);
+  const expectedBuf = Buffer.from(expected);
+  if (authBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(authBuf, expectedBuf);
 }
 
 function isValidPolicy(policy: unknown): policy is Policy {
@@ -500,9 +529,8 @@ async function handleUpsertAgent(req: IncomingMessage, res: ServerResponse): Pro
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(await readBody(req)) as Record<string, unknown>;
-  } catch {
-    sendJson(res, 400, { error: 'invalid json' });
-    logRequest(req, 400);
+  } catch (error) {
+    sendBodyError(req, res, error);
     return;
   }
 
@@ -564,9 +592,8 @@ async function handleExplain(req: IncomingMessage, res: ServerResponse): Promise
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(await readBody(req)) as Record<string, unknown>;
-  } catch {
-    sendJson(res, 400, { error: 'invalid json' });
-    logRequest(req, 400);
+  } catch (error) {
+    sendBodyError(req, res, error);
     return;
   }
 
@@ -660,7 +687,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     const token = process.env.DASHBOARD_TOKEN;
     if (token) {
       const auth = req.headers.authorization ?? '';
-      if (auth !== `Bearer ${token}`) {
+      if (!isValidBearerToken(auth, token)) {
         sendJson(res, 401, { error: 'unauthorized: DASHBOARD_TOKEN required' });
         logRequest(req, 401);
         return;
