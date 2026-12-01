@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Audit, Eip7702Alert } from './types.js';
+import type { AgentDecision } from './agents/types.js';
 
 const DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
 const FILE = path.join(DATA_DIR, 'audits.json');
@@ -58,7 +59,15 @@ export async function loadEip7702Alerts(): Promise<Eip7702Alert[]> {
   try {
     const raw = await fs.readFile(ALERTS_FILE, 'utf8');
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as Eip7702Alert[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    // facts.chainId is stored as a plain number (JSON has no bigint);
+    // revive it so loaded alerts keep the typed contract (bigint).
+    return parsed.map((a: any) => {
+      if (a?.facts && typeof a.facts.chainId === 'number') {
+        return { ...a, facts: { ...a.facts, chainId: BigInt(a.facts.chainId) } };
+      }
+      return a as Eip7702Alert;
+    });
   } catch {
     return [];
   }
@@ -74,7 +83,11 @@ export async function saveEip7702Alert(alert: Eip7702Alert): Promise<Eip7702Aler
     if (idx >= 0) all[idx] = alert;
     else all.unshift(alert);
     const trimmed = all.slice(0, MAX_ALERTS);
-    await fs.writeFile(ALERTS_FILE, JSON.stringify(trimmed, null, 2), 'utf8');
+    await fs.writeFile(
+      ALERTS_FILE,
+      JSON.stringify(trimmed, (_k, v) => (typeof v === 'bigint' ? Number(v) : v), 2),
+      'utf8',
+    );
   });
   alertWriteQueue = task.catch(() => {});
   await task;
@@ -83,5 +96,47 @@ export async function saveEip7702Alert(alert: Eip7702Alert): Promise<Eip7702Aler
 
 export async function listEip7702Alerts(limit = 50): Promise<Eip7702Alert[]> {
   const all = await loadEip7702Alerts();
+  return all.slice(0, limit);
+}
+
+// Agent decisions store. One file data/agent-decisions.json, newest
+// first, capped at 200 entries. Writes are serialized through a
+// promise chain, the same pattern as saveEip7702Alert. A stored
+// decision always carries agentAddress, the agent that made it.
+const AGENT_DECISIONS_FILE = path.join(DATA_DIR, 'agent-decisions.json');
+const MAX_AGENT_DECISIONS = 200;
+
+export async function loadAgentDecisions(): Promise<AgentDecision[]> {
+  try {
+    const raw = await fs.readFile(AGENT_DECISIONS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AgentDecision[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+let agentDecisionWriteQueue: Promise<void> = Promise.resolve();
+
+export async function saveAgentDecision(
+  decision: AgentDecision,
+): Promise<AgentDecision> {
+  if (!decision.agentAddress) {
+    throw new Error('saveAgentDecision requires decision.agentAddress');
+  }
+  const task = agentDecisionWriteQueue.then(async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    const all = await loadAgentDecisions();
+    all.unshift(decision);
+    const trimmed = all.slice(0, MAX_AGENT_DECISIONS);
+    await fs.writeFile(AGENT_DECISIONS_FILE, JSON.stringify(trimmed, null, 2), 'utf8');
+  });
+  agentDecisionWriteQueue = task.catch(() => {});
+  await task;
+  return decision;
+}
+
+export async function listAgentDecisions(limit = 50): Promise<AgentDecision[]> {
+  const all = await loadAgentDecisions();
   return all.slice(0, limit);
 }

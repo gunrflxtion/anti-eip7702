@@ -18,6 +18,10 @@
         <span class="status-text" id="statusText">Connecting...</span>
       </div>
       <div class="audit-count" id="auditCount">0 audits</div>
+      <div class="mode-toggle" role="group" aria-label="Engine mode">
+        <button type="button" class="btn btn-primary" id="modeEngineBtn" aria-pressed="true">Engine only</button>
+        <button type="button" class="btn" id="modeAgentsBtn" aria-pressed="false">Agents on</button>
+      </div>
     </div>
   </header>
 
@@ -61,6 +65,21 @@
           <div class="empty-state" id="alertsEmptyState">
             <p>No delegation alerts yet - the watcher flags type-4 EIP-7702 delegations as they appear.</p>
           </div>
+        </div>
+      </div>
+    </section>
+    <section class="agents-section" id="agentsSection" hidden>
+      <h2>My Agents</h2>
+      <p class="agents-note">Demo seed agents. The deterministic engine still makes every decision; an agent only frames it in plain language and names the action its policy allows. No signing, no on-chain action, no private key anywhere.</p>
+      <div class="agents-list" id="agentsList">
+        <div class="empty-state" id="agentsEmptyState">
+          <p>No agents loaded. Start the server with MODE=agents to load the three demo agents.</p>
+        </div>
+      </div>
+      <h3>Recent agent decisions</h3>
+      <div class="agent-decisions" id="agentDecisions">
+        <div class="empty-state" id="decisionsEmptyState">
+          <p>No agent decisions yet. Decisions appear here as alerts are evaluated.</p>
         </div>
       </div>
     </section>
@@ -164,6 +183,66 @@
         <div class="alert-row tx-hash" hidden>
           <dt>Tx Hash</dt>
           <dd class="alert-tx-hash"><a class="etherscan-link" target="_blank" rel="noopener noreferrer"></a></dd>
+        </div>
+      </div>
+    </article>
+  </template>
+
+  <template id="agentCardTemplate">
+    <article class="alert-card" data-address="">
+      <header class="alert-header">
+        <div class="alert-main">
+          <span class="alert-kind agent-owner"></span>
+          <span class="alert-level-badge low agent-default"></span>
+        </div>
+        <time class="alert-timestamp agent-updated"></time>
+      </header>
+      <div class="alert-body">
+        <div class="alert-row">
+          <dt>Agent</dt>
+          <dd class="agent-address" data-full=""></dd>
+        </div>
+        <div class="alert-row">
+          <dt>Policy</dt>
+          <dd class="agent-policy"></dd>
+        </div>
+        <div class="alert-row">
+          <dt>Last decision</dt>
+          <dd class="agent-last-decision"></dd>
+        </div>
+      </div>
+    </article>
+  </template>
+
+  <template id="decisionCardTemplate">
+    <article class="alert-card" data-key="">
+      <header class="alert-header">
+        <div class="alert-main">
+          <span class="alert-kind decision-value"></span>
+          <span class="alert-level-badge decision-badge"></span>
+        </div>
+        <time class="alert-timestamp decision-time"></time>
+      </header>
+      <div class="alert-body">
+        <div class="alert-row">
+          <dt>Agent</dt>
+          <dd class="decision-agent" data-full=""></dd>
+        </div>
+        <div class="alert-row">
+          <dt>EOA</dt>
+          <dd class="decision-eoa" data-full=""></dd>
+        </div>
+        <div class="alert-row">
+          <dt>Headline</dt>
+          <dd class="decision-headline"></dd>
+        </div>
+        <div class="alert-row">
+          <dt>Action</dt>
+          <dd class="decision-action"></dd>
+        </div>
+        <div class="alert-row">
+          <dt>Source</dt>
+          <dd class="decision-source"></dd>
         </div>
       </div>
     </article>

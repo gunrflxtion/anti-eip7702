@@ -319,3 +319,13 @@ yang menunjuk ke Anvil yang sudah mati dan jatuh ke fallback mainnet
 sebelum mulai, dan `RPC_URL_FALLBACK` dipatok ke Anvil yang sama supaya
 watcher gagal cepat bila Anvil mati, bukan diam-diam memantau mainnet.
 Run 3 membuktikan perbaikan itu: tidak ada proses tersisa sesudah demo.
+
+## Agents mode: allowlist notes (1 Dec 2026, Lane C)
+
+Safe is NOT on the allowlist. No public source names a canonical Safe delegate singleton for EIP-7702, because the Safe path is a per-account Safe account (ERC-7579), not one shared delegate address. There is nothing to verify, so nothing was admitted.
+
+Seed agent A uses Kernel and Calibur as its allowed delegates, and the 3-decision demo uses an alert for a delegation to Kernel v3.3, not to Safe.
+
+Allowlist entries admitted for agents mode, all verified with eth_getCode on mainnet: Base EIP7702Proxy, MetaMask DeleGator, Calibur v1.1.0 and v1.0.0, Kernel v3.3. The Coinbase Smart Wallet implementation stays out: its own README forbids direct delegation to it, so it must still raise alerts.
+
+Dashboard (Lane C): mode toggle "Engine only / Agents on" (default Engine only), "My Agents" panel only in agents mode, live updates over the SSE `agent-decision` event. The backend endpoints (`GET /api/agents`, `GET /api/agent-decisions`) belong to the parallel backend lane and were not present when this UI was written, so end-to-end verification of the agents panel is still open for the coordinator.

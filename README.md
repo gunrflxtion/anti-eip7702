@@ -61,6 +61,37 @@ Open http://localhost:3000. The dashboard opens on the EIP-7702 alert tab; the h
 - `GET /api/events` - live feed (server-sent events). Audits arrive with no event field; EIP-7702 alerts arrive as a named `eip7702-alert` event.
 - `GET /api/eip7702-alerts?limit=50` - newest delegation alerts
 - `POST /api/check-delegation` with `{"address": "0x..."}` - check one address for delegation (read-only; saves nothing when the address is not delegated)
+- `GET /api/agents` - demo wallet agents and the last decision per agent (agents mode only)
+- `GET /api/agent-decisions?limit=50` - newest agent decisions (agents mode only)
+
+## Two modes
+
+| | Engine only (default) | Agents on (`MODE=agents`) |
+| --- | --- | --- |
+| What runs | The deterministic rule engine watches the chain and pushes alerts to the live feed. | The same engine, plus three demo wallet agents that evaluate every alert against their own policy. |
+| Decisions | Alert levels only (CRITICAL, HIGH, MEDIUM, LOW). | Each agent returns ALLOW, WARN, or BLOCK, with a headline, the rules that fired, and the action its policy allows. |
+| LLM | Not used. | Optional explainer only. It rewords the engine decision in plain language; it never changes the decision or the action. With no `EXPLAINER_API_URL` set, agents fall back to a template and the source is reported as `fallback`, which is the same decision the engine made. |
+| Dashboard | EIP-7702 alerts tab and the Bonus scanner tab. | Same, plus a "My Agents" panel with each agent, a short summary of its policy, its last decision, the action, and the source (engine, llm, or fallback). |
+
+Router semantics: one agent is one policy profile, and the feed is chain-wide, so every policy evaluates every event. In the demo the same delegation is evaluated three different ways at once; that is the point of the demo. In real use you register your own wallet, and decisions by other agents about addresses that are not yours still show up because the feed is chain-wide. The dashboard groups decisions per agent. Filtering by address is out of scope for this build.
+
+`verified` means only one thing: the delegate address is on the known-good allowlist in `src/eip7702Alert.ts` (Base EIP7702Proxy, MetaMask DeleGator, Calibur, Kernel), each entry checked against a public deployment list and against `eth_getCode` on mainnet. Anything else is written as "verification status unknown", not "unverified", because without an Etherscan API key there is no other honest source of verification. A delegate on the denylist is a different case and is named as such.
+
+Honest limits: there is no per-address policy outside the in-memory registry, so a custom agent disappears on restart; there is no automatic on-chain action, an agent only names the action its policy allows. The three seed agent addresses are demo addresses.
+
+## Notifications
+
+Both modes send the same notifications. The default is always on and needs no setup: alerts appear in the dashboard live feed and in the console log. Decisions in agents mode also appear in the "My Agents" panel.
+
+Optional channels only activate when their env vars are set. Put them in `.env`:
+
+- Telegram: `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Create a bot with @BotFather, message it once, then read your chat id from `https://api.telegram.org/bot<token>/getUpdates`.
+- Discord: `DISCORD_WEBHOOK_URL`. Create it under Server Settings, Integrations, Webhooks.
+- Generic webhook: `WEBHOOK_URL`. Any URL that accepts a JSON POST of the event (`kind`, `level`, `title`, `body`, optional `url`). This is also the bridge to other services: point it at a small receiver that forwards to email, Slack, or anything else that takes a JSON POST.
+
+Each channel is tried on its own with a 5 second timeout. One channel failing never stops the others and never stops the watcher. One alert sends one notification, and one agent decision sends one notification.
+
+WhatsApp is not in this build. The WhatsApp Business API needs a business account, verification, and approved message templates, not just an API key. A small webhook receiver that forwards to WhatsApp is the honest next step, not a fake direct integration.
 
 ## How alerts are decided
 
@@ -85,7 +116,7 @@ Open http://localhost:3000. The dashboard opens on the EIP-7702 alert tab; the h
 npm test
 ```
 
-69 tests, all with mocked clients, no live RPC. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
+117 tests, all with mocked clients, no live RPC. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
 
 ## License
 

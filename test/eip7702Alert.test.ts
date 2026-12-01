@@ -286,8 +286,16 @@ describe('eip7702Alert - watcher integration tests', () => {
     });
 
     watcher.start();
-    // Wait for two ticks: first initializes, second processes blocks
-    await new Promise((r) => setTimeout(r, 100));
+      // Wait until the alert has actually landed instead of a fixed
+      // sleep: alert emission is fire-and-forget plus a disk write,
+      // so a fixed window is load-sensitive.
+    const deadline = Date.now() + 5000;
+    while (
+      savedAlerts.filter((a) => a.kind === 'mass-delegation').length < 1 &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     watcher.stop();
 
     const massAlerts = savedAlerts.filter((a) => a.kind === 'mass-delegation');
@@ -434,8 +442,19 @@ describe('eip7702Alert - watcher integration tests', () => {
     });
 
     watcher.start();
-    // Wait for two ticks: first initializes, second processes blocks
-    await new Promise((r) => setTimeout(r, 100));
+    // Wait until the expected alert has actually landed
+    // instead of a fixed sleep: alert emission is
+    // fire-and-forget plus a disk write, so a fixed window
+    // is load-sensitive. Matching by address, not a bare
+    // count, so a late emission from the previous test
+    // can never satisfy this wait early.
+    const deadline = Date.now() + 5000;
+    while (
+      !savedAlerts.some((a) => a.kind === 'delegated-eoa' && a.eoa === VICTIM_EOA) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     watcher.stop();
 
     const drainAlerts = savedAlerts.filter((a) => a.kind === 'delegated-eoa');
@@ -546,7 +565,19 @@ describe('eip7702Alert - patterns P2/P4/P5/P7', () => {
         [2000n, { number: 2000n, transactions: [{ hash: txHash, type: 'eip7702', from: BINANCE_OPERATOR, authorizationList: auths }] }],
       ]);
       const watcher = runWatcher(twoTickClient(blocks));
-      await new Promise((r) => setTimeout(r, 150));
+      // Wait until the expected alert has actually landed
+      // instead of a fixed sleep: alert emission is
+      // fire-and-forget plus a disk write, so a fixed window
+      // is load-sensitive. Matching by address, not a bare
+      // count, so a late emission from the previous test
+      // can never satisfy this wait early.
+      const deadline = Date.now() + 5000;
+      while (
+        !savedAlerts.some((a) => a.kind === 'mass-authorization' && a.eoa === BINANCE_14) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       watcher.stop();
 
       const massAuth = savedAlerts.filter((a) => a.kind === 'mass-authorization');
@@ -801,7 +832,19 @@ describe('eip7702Alert - authority recovery (live viem shape)', () => {
       onAlert: (alert: Eip7702Alert) => savedAlerts.push(alert),
     });
     watcher.start();
-    await new Promise((r) => setTimeout(r, 150));
+    // Wait until the expected alert has actually landed
+    // instead of a fixed sleep: alert emission is
+    // fire-and-forget plus a disk write, so a fixed window
+    // is load-sensitive. Matching by address, not a bare
+    // count, so a late emission from the previous test
+    // can never satisfy this wait early.
+    const deadline = Date.now() + 5000;
+    while (
+      !savedAlerts.some((a) => a.kind === 'delegation' && a.eoa === REAL_AUTHORITY) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     watcher.stop();
 
     const delegation = savedAlerts.filter((a) => a.kind === 'delegation');
@@ -829,7 +872,19 @@ describe('eip7702Alert - authority recovery (live viem shape)', () => {
       onAlert: (alert: Eip7702Alert) => savedAlerts.push(alert),
     });
     watcher.start();
-    await new Promise((r) => setTimeout(r, 150));
+    // Wait until the expected alert has actually landed
+    // instead of a fixed sleep: alert emission is
+    // fire-and-forget plus a disk write, so a fixed window
+    // is load-sensitive. Matching by address, not a bare
+    // count, so a late emission from the previous test
+    // can never satisfy this wait early.
+    const deadline = Date.now() + 5000;
+    while (
+      !savedAlerts.some((a) => a.kind === 'delegation' && a.eoa === REAL_AUTHORITY) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     watcher.stop();
 
     const delegation = savedAlerts.filter((a) => a.kind === 'delegation');
@@ -893,7 +948,19 @@ describe('eip7702Alert - drain log shapes', () => {
       onAlert: (alert: Eip7702Alert) => savedAlerts.push(alert),
     });
     watcher.start();
-    await new Promise((r) => setTimeout(r, 250));
+    // Wait until the expected alert has actually landed
+    // instead of a fixed sleep: alert emission is
+    // fire-and-forget plus a disk write, so a fixed window
+    // is load-sensitive. Matching by address, not a bare
+    // count, so a late emission from the previous test
+    // can never satisfy this wait early.
+    const deadline = Date.now() + 5000;
+    while (
+      !savedAlerts.some((a) => a.kind === 'delegated-eoa' && a.eoa === VICTIM_EOA) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     watcher.stop();
   }
 
@@ -1010,7 +1077,19 @@ describe('eip7702Alert - lane A fixes (sliding window, data-first amount, chainI
         [1200n, { number: 1200n, transactions: [authTx('a5', eoaE, FRESH_DELEGATE)] }],
       ]);
       const watcher = runWatcher(seqClient(blocks, [999n, 1002n, 1200n]));
-      await new Promise((r) => setTimeout(r, 400));
+      // Wait until the expected alert has actually landed
+      // instead of a fixed sleep: alert emission is
+      // fire-and-forget plus a disk write, so a fixed window
+      // is load-sensitive. Matching by address, not a bare
+      // count, so a late emission from the previous test
+      // can never satisfy this wait early.
+      const deadline = Date.now() + 5000;
+      while (
+        !savedAlerts.some((a) => a.kind === 'delegation' && a.eoa === getAddress(eoaE)) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       watcher.stop();
 
       const mass = savedAlerts.filter((a) => a.kind === 'mass-delegation');
@@ -1035,7 +1114,19 @@ describe('eip7702Alert - lane A fixes (sliding window, data-first amount, chainI
         [1150n, { number: 1150n, transactions: [authTx('b3', eoaC, FRESH_DELEGATE)] }],
       ]);
       const watcher = runWatcher(seqClient(blocks, [999n, 1000n, 1090n, 1150n]));
-      await new Promise((r) => setTimeout(r, 500));
+      // Wait until the expected alert has actually landed
+      // instead of a fixed sleep: alert emission is
+      // fire-and-forget plus a disk write, so a fixed window
+      // is load-sensitive. Matching by address, not a bare
+      // count, so a late emission from the previous test
+      // can never satisfy this wait early.
+      const deadline = Date.now() + 5000;
+      while (
+        !savedAlerts.some((a) => a.kind === 'delegation' && a.eoa === getAddress(eoaC)) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       watcher.stop();
 
       const delegation = savedAlerts.filter((a) => a.kind === 'delegation');
@@ -1076,7 +1167,19 @@ describe('eip7702Alert - lane A fixes (sliding window, data-first amount, chainI
         transactionHash: '0x' + 'ee'.repeat(32),
       };
       const watcher = runWatcher(p2Client([log]));
-      await new Promise((r) => setTimeout(r, 200));
+      // Wait until the expected alert has actually landed
+      // instead of a fixed sleep: alert emission is
+      // fire-and-forget plus a disk write, so a fixed window
+      // is load-sensitive. Matching by address, not a bare
+      // count, so a late emission from the previous test
+      // can never satisfy this wait early.
+      const deadline = Date.now() + 5000;
+      while (
+        !savedAlerts.some((a) => a.kind === 'batch-phishing' && a.eoa === getAddress(victim)) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       watcher.stop();
 
       const phish = savedAlerts.filter((a) => a.kind === 'batch-phishing');
@@ -1138,7 +1241,19 @@ describe('eip7702Alert - lane A fixes (sliding window, data-first amount, chainI
     async function runDrain(client: any) {
       drainClientTick = 0;
       const watcher = runWatcher(client);
-      await new Promise((r) => setTimeout(r, 300));
+      // Wait until the expected alert has actually landed
+      // instead of a fixed sleep: alert emission is
+      // fire-and-forget plus a disk write, so a fixed window
+      // is load-sensitive. Matching by address, not a bare
+      // count, so a late emission from the previous test
+      // can never satisfy this wait early.
+      const deadline = Date.now() + 5000;
+      while (
+        !savedAlerts.some((a) => a.kind === 'delegated-eoa' && a.eoa === VICTIM_EOA) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       watcher.stop();
     }
 
@@ -1228,7 +1343,19 @@ describe('eip7702Alert - lane A fixes (sliding window, data-first amount, chainI
         [1001n, { number: 1001n, transactions: [authTx('d2', eoaB, FRESH_DELEGATE, 0)] }],
       ]);
       const watcher = runWatcher(seqClient(blocks, [999n, 1000n, 1001n]));
-      await new Promise((r) => setTimeout(r, 300));
+      // Wait until the expected alert has actually landed
+      // instead of a fixed sleep: alert emission is
+      // fire-and-forget plus a disk write, so a fixed window
+      // is load-sensitive. Matching by address, not a bare
+      // count, so a late emission from the previous test
+      // can never satisfy this wait early.
+      const deadline = Date.now() + 5000;
+      while (
+        !savedAlerts.some((a) => a.kind === 'delegation' && a.eoa === getAddress(eoaB)) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       watcher.stop();
 
       const delegation = savedAlerts.filter((a) => a.kind === 'delegation');
@@ -1288,7 +1415,19 @@ describe('eip7702Alert - lane A fixes (sliding window, data-first amount, chainI
         [1002n, { number: 1002n, transactions: [authTx('e3', eoas[2], proxy)] }],
       ]);
       const watcher = runWatcher(seqClient(blocks, [999n, 1002n]));
-      await new Promise((r) => setTimeout(r, 300));
+      // Wait until all three blocks are processed instead of a fixed
+      // sleep: signature recovery plus the facts lookup plus the disk
+      // write per alert makes a fixed 300 ms window load-sensitive.
+      // The mass alert is emitted after the third delegation, so
+      // waiting for it also drains every in-flight emission.
+      const deadline = Date.now() + 5000;
+      while (
+        (savedAlerts.filter((a) => a.kind === 'delegation').length < 3 ||
+          savedAlerts.filter((a) => a.kind === 'mass-delegation').length < 1) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       watcher.stop();
 
       const delegation = savedAlerts.filter((a) => a.kind === 'delegation');

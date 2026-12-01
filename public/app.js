@@ -30,8 +30,22 @@ const delegationError = document.getElementById('delegationError');
 const delegationResult = document.getElementById('delegationResult');
 const alertTemplate = document.getElementById('alertCardTemplate');
 
+// Agents mode elements
+const modeEngineBtn = document.getElementById('modeEngineBtn');
+const modeAgentsBtn = document.getElementById('modeAgentsBtn');
+const agentsSection = document.getElementById('agentsSection');
+const agentsList = document.getElementById('agentsList');
+const agentsEmptyState = document.getElementById('agentsEmptyState');
+const decisionsList = document.getElementById('agentDecisions');
+const decisionsEmptyState = document.getElementById('decisionsEmptyState');
+const agentTemplate = document.getElementById('agentCardTemplate');
+const decisionTemplate = document.getElementById('decisionCardTemplate');
+
 let sse = null;
 let pollTimer = null;
+let mode = 'engine'; // default: engine only, no agent requests at all
+let agents = new Map(); // address (lowercase) -> agent object
+let agentDecisions = new Map(); // decision key -> decision object
 let audits = new Map(); // address -> audit object
 let alerts = new Map(); // id -> alert object
 let isPolling = false;
@@ -44,6 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
   connectSSE();
   setupForm();
   setupDelegationForm();
+  setupModeToggle();
 });
 
 // Tabs: switching only toggles visibility, feeds keep their DOM and state
@@ -127,6 +142,18 @@ function connectSSE() {
         console.error('SSE alert parse error:', err);
       }
     });
+
+    // Named agent decision events (agents mode only): `event: agent-decision`.
+    sse.addEventListener('agent-decision', (event) => {
+      try {
+        const decision = JSON.parse(event.data);
+        if (mode !== 'agents') return;
+        addDecisionToFeed(decision);
+        updateDecisionsEmptyState();
+      } catch (err) {
+        console.error('SSE agent-decision parse error:', err);
+      }
+    });
     
     sse.onerror = () => {
       setStatus('error', 'Reconnecting...');
@@ -149,6 +176,7 @@ function startPollingFallback() {
   pollTimer = setInterval(() => {
     pollAudits();
     pollAlerts();
+    pollAgentDecisions();
   }, POLL_INTERVAL);
 }
 
@@ -717,6 +745,226 @@ function sortAlertsFeed() {
     return new Date(alertB.createdAt) - new Date(alertA.createdAt);
   });
   cards.forEach(card => alertsFeed.appendChild(card));
+}
+
+// Agents mode: Engine only is the default. Agents mode only shows the
+// "My Agents" panel and starts agent requests; engine mode makes none.
+function setupModeToggle() {
+  modeEngineBtn.addEventListener('click', () => setMode('engine'));
+  modeAgentsBtn.addEventListener('click', () => setMode('agents'));
+}
+
+function setMode(next) {
+  mode = next;
+  const agentsOn = mode === 'agents';
+  modeEngineBtn.classList.toggle('btn-primary', !agentsOn);
+  modeAgentsBtn.classList.toggle('btn-primary', agentsOn);
+  modeEngineBtn.setAttribute('aria-pressed', String(!agentsOn));
+  modeAgentsBtn.setAttribute('aria-pressed', String(agentsOn));
+  agentsSection.hidden = !agentsOn;
+  if (agentsOn) {
+    loadAgents();
+    loadAgentDecisions();
+  }
+}
+
+async function loadAgents() {
+  try {
+    const res = await fetch(`${API_BASE}/agents`);
+    if (!res.ok) throw new Error('Failed to load agents');
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : (data.agents || []);
+    list.forEach(agent => addAgentCard(agent));
+    updateAgentsEmptyState();
+  } catch (err) {
+    console.error('Agents load failed:', err);
+    agentsEmptyState.innerHTML = '<p>Agents endpoint not available. Start the server with MODE=agents.</p>';
+    agentsEmptyState.hidden = false;
+  }
+}
+
+async function loadAgentDecisions() {
+  try {
+    const res = await fetch(`${API_BASE}/agent-decisions?limit=50`);
+    if (!res.ok) throw new Error('Failed to load agent decisions');
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : (data.decisions || []);
+    list.forEach(decision => addDecisionToFeed(decision));
+    updateDecisionsEmptyState();
+  } catch (err) {
+    console.error('Agent decisions load failed:', err);
+  }
+}
+
+async function pollAgentDecisions() {
+  if (mode !== 'agents') return;
+  await loadAgentDecisions();
+}
+
+function updateAgentsEmptyState() {
+  agentsEmptyState.hidden = agents.size > 0;
+}
+
+function updateDecisionsEmptyState() {
+  decisionsEmptyState.hidden = agentDecisions.size > 0;
+}
+
+// Agent cards
+function addAgentCard(agent) {
+  const key = agent.address.toLowerCase();
+  if (agents.has(key)) {
+    updateAgentCard(key, agent);
+  } else {
+    createAgentCard(agent);
+  }
+  agents.set(key, agent);
+}
+
+function createAgentCard(agent) {
+  const clone = agentTemplate.content.cloneNode(true);
+  const card = clone.querySelector('.alert-card');
+  card.dataset.address = agent.address.toLowerCase();
+  populateAgentCard(card, agent);
+  agentsList.insertBefore(clone, agentsList.firstChild);
+}
+
+function updateAgentCard(key, agent) {
+  const card = agentsList.querySelector(`[data-address="${key}"]`);
+  if (card) populateAgentCard(card, agent);
+}
+
+function populateAgentCard(card, agent) {
+  const ownerEl = card.querySelector('.agent-owner');
+  ownerEl.textContent = agent.owner
+    ? agent.owner.charAt(0).toUpperCase() + agent.owner.slice(1)
+    : 'Agent';
+
+  const defaultEl = card.querySelector('.agent-default');
+  const defaultDecision = agent.policy ? agent.policy.defaultDecision : null;
+  defaultEl.textContent = defaultDecision ? `Default: ${defaultDecision}` : 'Default: n/a';
+  defaultEl.className = `alert-level-badge agent-default ${decisionBadgeClass(defaultDecision)}`;
+
+  const addrEl = card.querySelector('.agent-address');
+  addrEl.innerHTML = `<code class="copyable" data-full="${agent.address}">${formatAddress(agent.address)}</code>`;
+  addrEl.dataset.full = agent.address;
+
+  const policyEl = card.querySelector('.agent-policy');
+  policyEl.textContent = summarizePolicy(agent.policy);
+
+  const lastEl = card.querySelector('.agent-last-decision');
+  const last = agent.lastDecision || agent.latestDecision || null;
+  if (last) {
+    lastEl.textContent = `${last.decision} - ${last.headline || ''} (action: ${last.action || 'n/a'}, source: ${last.source || 'n/a'})`;
+  } else {
+    lastEl.textContent = 'None yet';
+  }
+
+  attachCopyHandlers(card);
+}
+
+function summarizePolicy(policy) {
+  if (!policy) return 'No policy data';
+  const parts = [];
+  if (policy.denyAllDelegation) parts.push('blocks all delegation');
+  if (policy.allowDelegates && policy.allowDelegates.length > 0) {
+    parts.push(`allows ${policy.allowDelegates.length} known delegate${policy.allowDelegates.length === 1 ? '' : 's'}`);
+  }
+  if (policy.denyChainIdZero) parts.push('blocks chainId 0');
+  if (policy.denyUnverified) parts.push('warns on unknown delegates');
+  if (policy.maxDelegateAgeBlocks != null) {
+    parts.push(`blocks unknown delegates older than ${policy.maxDelegateAgeBlocks} blocks`);
+  }
+  parts.push(`default ${policy.defaultDecision || 'n/a'}`);
+  return parts.join('; ');
+}
+
+function decisionBadgeClass(decision) {
+  if (decision === 'ALLOW') return 'low';
+  if (decision === 'WARN') return 'medium';
+  if (decision === 'BLOCK') return 'critical';
+  return 'low';
+}
+
+// Agent decision feed (newest first)
+function decisionKey(decision) {
+  return `${(decision.agentAddress || '').toLowerCase()}:${(decision.address || '').toLowerCase()}:${decision.createdAt || ''}`;
+}
+
+function addDecisionToFeed(decision) {
+  const key = decisionKey(decision);
+  if (agentDecisions.has(key)) {
+    updateDecisionCard(key, decision);
+  } else {
+    createDecisionCard(decision, key);
+  }
+  agentDecisions.set(key, decision);
+  sortDecisionsFeed();
+}
+
+function createDecisionCard(decision, key) {
+  const clone = decisionTemplate.content.cloneNode(true);
+  const card = clone.querySelector('.alert-card');
+  card.dataset.key = key;
+  populateDecisionCard(card, decision);
+  decisionsList.insertBefore(clone, decisionsList.firstChild);
+}
+
+function updateDecisionCard(key, decision) {
+  const card = Array.from(decisionsList.querySelectorAll('.alert-card'))
+    .find(c => c.dataset.key === key);
+  if (card) populateDecisionCard(card, decision);
+}
+
+function populateDecisionCard(card, decision) {
+  const valueEl = card.querySelector('.decision-value');
+  valueEl.textContent = decision.decision || 'n/a';
+
+  const badgeEl = card.querySelector('.decision-badge');
+  badgeEl.textContent = (decision.decision || 'n/a').toUpperCase();
+  badgeEl.className = `alert-level-badge decision-badge ${decisionBadgeClass(decision.decision)}`;
+
+  const timeEl = card.querySelector('.decision-time');
+  timeEl.textContent = decision.createdAt ? formatTime(decision.createdAt) : '';
+  timeEl.dateTime = decision.createdAt || '';
+
+  const agentEl = card.querySelector('.decision-agent');
+  agentEl.innerHTML = decision.agentAddress
+    ? `<code class="copyable" data-full="${decision.agentAddress}">${formatAddress(decision.agentAddress)}</code>`
+    : 'n/a';
+
+  const eoaEl = card.querySelector('.decision-eoa');
+  eoaEl.innerHTML = decision.address
+    ? `<code class="copyable" data-full="${decision.address}">${formatAddress(decision.address)}</code>`
+    : 'n/a';
+
+  card.querySelector('.decision-headline').textContent = decision.headline || 'No headline';
+  card.querySelector('.decision-action').textContent = decision.action || 'n/a';
+  card.querySelector('.decision-source').textContent = decision.source || 'n/a';
+
+  attachCopyHandlers(card);
+}
+
+function sortDecisionsFeed() {
+  const cards = Array.from(decisionsList.querySelectorAll('.alert-card'));
+  cards.sort((a, b) => {
+    const dA = agentDecisions.get(a.dataset.key);
+    const dB = agentDecisions.get(b.dataset.key);
+    if (!dA || !dB) return 0;
+    return new Date(dB.createdAt) - new Date(dA.createdAt);
+  });
+  cards.forEach(card => decisionsList.appendChild(card));
+}
+
+function attachCopyHandlers(card) {
+  card.querySelectorAll('.copyable').forEach(el => {
+    el.addEventListener('click', () => {
+      navigator.clipboard.writeText(el.dataset.full);
+      const original = el.textContent;
+      el.textContent = 'Copied!';
+      setTimeout(() => { el.textContent = original; }, 1500);
+    });
+    el.title = 'Click to copy';
+  });
 }
 
 // Helpers

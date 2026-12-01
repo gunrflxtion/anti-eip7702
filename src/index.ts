@@ -10,8 +10,20 @@ import { startListener, fetchRecentPairs } from './listener.js';
 import { runAudit } from './engine.js';
 import { createServer, broadcast, broadcastAlert } from './server.js';
 import { createDelegationWatcher } from './eip7702Alert.js';
+import { onAlert as routerOnAlert } from './agents/router.js';
+import {
+  buildNotifiersFromEnv,
+  notifyAll,
+  alertToNotifyEvent,
+  decisionToNotifyEvent,
+} from './notify/index.js';
 
 loadEnv();
+
+// Agents mode is opt-in: MODE=agents fans every EIP-7702 alert out to
+// the registered wallet agents. The default engine mode behaves
+// exactly as before.
+const MODE = process.env.MODE === 'agents' ? 'agents' : 'engine';
 
 const RPC_URL = process.env.RPC_URL ?? 'https://ethereum.publicnode.com';
 const RPC_URL_FALLBACK = process.env.RPC_URL_FALLBACK ?? 'https://eth.drpc.org';
@@ -30,6 +42,14 @@ async function main(): Promise<void> {
   server.listen(PORT, () => {
     console.log(`ANTI EIP-7702 dashboard: http://localhost:${PORT}`);
   });
+
+  // Optional notification channels (Telegram, Discord, generic
+  // webhook). The dashboard feed and the console log are always on;
+  // these only activate when their env vars are set.
+  const notifiers = buildNotifiersFromEnv();
+  console.log(
+    `[notify] active channels: ${notifiers.length > 0 ? notifiers.map((n) => n.name).join(', ') : 'dashboard + console only'}`,
+  );
 
   // Backfill a few recent pools so the feed is not empty at startup.
   try {
@@ -92,6 +112,22 @@ async function main(): Promise<void> {
     onAlert: (alert) => {
       console.log(`[eip7702] [${alert.level}] ${alert.kind} eoa=${alert.eoa ?? '-'} delegate=${alert.delegate} ${alert.reason}`);
       broadcastAlert(alert);
+      // One alert sends one notification, in both modes. The call is
+      // fire-and-forget on purpose: a slow channel must never hold
+      // up the watcher, and notifyAll never throws anyway.
+      void notifyAll(notifiers, alertToNotifyEvent(alert));
+      if (MODE === 'agents') {
+        routerOnAlert(alert)
+          .then((decisions) => {
+            // One decision sends one notification.
+            for (const decision of decisions) {
+              void notifyAll(notifiers, decisionToNotifyEvent(decision));
+            }
+          })
+          .catch((error) => {
+            console.error('[agents] router failed:', error);
+          });
+      }
     },
   });
   delegationWatcher.start();

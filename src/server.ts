@@ -5,7 +5,10 @@ import { mainnet } from 'viem/chains';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listAudits, getAudit, saveAudit, listEip7702Alerts, saveEip7702Alert } from './store.js';
+import { listAudits, getAudit, saveAudit, listEip7702Alerts, saveEip7702Alert, listAgentDecisions } from './store.js';
+import { listAgents, upsertAgent } from './agents/registry.js';
+import { explain } from './agents/explainer.js';
+import type { AgentDecision, Policy, WalletAgent } from './agents/types.js';
 import { analyzeToken } from './analyzer.js';
 import { simulateTrade } from './simulator.js';
 import { scoreAudit } from './scorer.js';
@@ -31,9 +34,18 @@ const inFlight = new Map<string, Promise<Audit>>();
 
 // SSE clients set
 const sseClients = new Set<ServerResponse>();
+// JSON.stringify throws on bigint, and alerts now carry facts.chainId
+// as a bigint. Serialize bigints as decimal strings everywhere a
+// response or SSE frame is built, so one alert can never kill the server.
+function toJson(value: unknown): string {
+  return JSON.stringify(value, (_key, val) =>
+    typeof val === 'bigint' ? val.toString() : val,
+  );
+}
+
 
 function broadcast(audit: Audit): void {
-  const data = `data: ${JSON.stringify(audit)}\n\n`;
+  const data = `data: ${toJson(audit)}\n\n`;
   for (const client of sseClients) {
     try {
       client.write(data);
@@ -51,7 +63,7 @@ function broadcast(audit: Audit): void {
 //   event: eip7702-alert
 //   data: {"id":"tx:0x...:0x...","level":"high","kind":"delegation","eoa":"0x...","delegate":"0x...","reason":"...","txHash":"0x...","blockNumber":123,"createdAt":"..."}
 export function broadcastAlert(alert: Eip7702Alert): void {
-  const data = `event: eip7702-alert\ndata: ${JSON.stringify(alert)}\n\n`;
+  const data = `event: eip7702-alert\ndata: ${toJson(alert)}\n\n`;
   for (const client of sseClients) {
     try {
       client.write(data);
@@ -61,8 +73,28 @@ export function broadcastAlert(alert: Eip7702Alert): void {
   }
 }
 
-// Send SSE heartbeat comment every 25s
-setInterval(() => {
+// Agent decisions arrive as a named SSE event so the dashboard can
+// tell them apart from audits and EIP-7702 alerts without parsing
+// the payload first:
+//   event: agent-decision
+//   data: {"address":"0x...","agentAddress":"0x...","decision":"WARN",...}
+export function broadcastAgentDecision(decision: AgentDecision): void {
+  const data = `event: agent-decision\ndata: ${toJson(decision)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(data);
+    } catch {
+      // Client disconnected, will be cleaned up on close
+    }
+  }
+}
+
+// Send SSE heartbeat comment every 25s. Unrefed so importing this
+// module (for example from a test that only needs
+// broadcastAgentDecision) does not keep the process alive after the
+// tests finish; the listening server socket keeps the loop alive
+// while the dashboard actually runs.
+const heartbeatTimer = setInterval(() => {
   const heartbeat = ': heartbeat\n\n';
   for (const client of sseClients) {
     try {
@@ -72,6 +104,7 @@ setInterval(() => {
     }
   }
 }, 25000);
+heartbeatTimer.unref();
 
 async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   let urlPath = (req.url ?? '/').split('?')[0];
@@ -113,7 +146,7 @@ function logRequest(req: IncomingMessage, status: number): void {
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(body));
+  res.end(toJson(body));
 }
 
 async function handleHealth(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -391,6 +424,220 @@ async function handleCheckDelegation(req: IncomingMessage, res: ServerResponse):
   }
 }
 
+async function readBody(req: IncomingMessage): Promise<string> {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+  }
+  return body;
+}
+
+function isValidPolicy(policy: unknown): policy is Policy {
+  if (!policy || typeof policy !== 'object') return false;
+  const p = policy as Record<string, unknown>;
+  if (
+    !Array.isArray(p.allowDelegates) ||
+    !p.allowDelegates.every(
+      (a) => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a),
+    )
+  ) {
+    return false;
+  }
+  if (typeof p.denyChainIdZero !== 'boolean') return false;
+  if (typeof p.denyUnverified !== 'boolean') return false;
+  if (typeof p.denyAllDelegation !== 'boolean') return false;
+  if (
+    p.defaultDecision !== 'ALLOW' &&
+    p.defaultDecision !== 'WARN' &&
+    p.defaultDecision !== 'BLOCK'
+  ) {
+    return false;
+  }
+  const actionMap = p.actionMap as Record<string, unknown> | null;
+  if (!actionMap || typeof actionMap !== 'object') return false;
+  if (
+    typeof actionMap.ALLOW !== 'string' ||
+    typeof actionMap.WARN !== 'string' ||
+    typeof actionMap.BLOCK !== 'string'
+  ) {
+    return false;
+  }
+  if (
+    p.maxDelegateAgeBlocks !== undefined &&
+    (typeof p.maxDelegateAgeBlocks !== 'number' ||
+      !Number.isFinite(p.maxDelegateAgeBlocks) ||
+      p.maxDelegateAgeBlocks < 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function handleListAgents(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const agents = listAgents();
+  const decisions = await listAgentDecisions(200);
+  const out = agents.map((agent) => ({
+    ...agent,
+    lastDecision:
+      decisions.find(
+        (d) => d.agentAddress.toLowerCase() === agent.address.toLowerCase(),
+      ) ?? null,
+  }));
+  sendJson(res, 200, { agents: out });
+  logRequest(req, 200);
+}
+
+async function handleUpsertAgent(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(await readBody(req)) as Record<string, unknown>;
+  } catch {
+    sendJson(res, 400, { error: 'invalid json' });
+    logRequest(req, 400);
+    return;
+  }
+
+  const address = parsed?.address;
+  const owner = parsed?.owner;
+  const policy = parsed?.policy;
+  if (
+    typeof address !== 'string' ||
+    !/^0x[0-9a-fA-F]{40}$/.test(address) ||
+    (owner !== 'personal' && owner !== 'degen' && owner !== 'exchange') ||
+    !isValidPolicy(policy)
+  ) {
+    sendJson(res, 400, { error: 'invalid agent: address, owner and complete policy are required' });
+    logRequest(req, 400);
+    return;
+  }
+
+  const memory = parsed?.memory as WalletAgent['memory'] | undefined;
+  if (
+    memory !== undefined &&
+    (typeof memory !== 'object' ||
+      memory === null ||
+      !Array.isArray(memory.delegations) ||
+      !Array.isArray(memory.revoked) ||
+      typeof memory.keyCompromised !== 'boolean')
+  ) {
+    sendJson(res, 400, { error: 'invalid agent memory' });
+    logRequest(req, 400);
+    return;
+  }
+
+  const agent: WalletAgent = {
+    address: getAddress(address),
+    owner,
+    policy,
+    memory: memory ?? { delegations: [], revoked: [], keyCompromised: false },
+  };
+  upsertAgent(agent);
+  sendJson(res, 200, { agent });
+  logRequest(req, 200);
+}
+
+async function handleListAgentDecisions(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const url = new URL(req.url ?? '', `http://localhost:${PORT}`);
+  const limitParam = url.searchParams.get('limit');
+  let limit = 50;
+  if (limitParam !== null) {
+    const parsed = Number(limitParam);
+    if (!Number.isNaN(parsed)) {
+      limit = Math.max(1, Math.min(parsed, 200));
+    }
+  }
+  const decisions = await listAgentDecisions(limit);
+  sendJson(res, 200, { decisions });
+  logRequest(req, 200);
+}
+
+async function handleExplain(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(await readBody(req)) as Record<string, unknown>;
+  } catch {
+    sendJson(res, 400, { error: 'invalid json' });
+    logRequest(req, 400);
+    return;
+  }
+
+  const alert = parsed?.alert as Eip7702Alert | undefined;
+  const decision = parsed?.decision;
+  const policy = parsed?.policy;
+  if (
+    !alert ||
+    typeof alert !== 'object' ||
+    typeof alert.reason !== 'string' ||
+    (decision !== 'ALLOW' && decision !== 'WARN' && decision !== 'BLOCK') ||
+    !isValidPolicy(policy)
+  ) {
+    sendJson(res, 400, { error: 'invalid explain input: alert, decision and complete policy are required' });
+    logRequest(req, 400);
+    return;
+  }
+
+  const memory = parsed?.memory as WalletAgent['memory'] | undefined;
+  if (
+    !memory ||
+    typeof memory !== 'object' ||
+    !Array.isArray(memory.delegations) ||
+    !Array.isArray(memory.revoked) ||
+    typeof memory.keyCompromised !== 'boolean'
+  ) {
+    sendJson(res, 400, { error: 'invalid explain input: memory is required' });
+    logRequest(req, 400);
+    return;
+  }
+
+  const rawFacts = parsed?.facts as
+    | { chainId?: string | number | bigint; delegate?: string; bytecodeSize?: number; verified?: boolean; delegateAgeBlocks?: number | null }
+    | undefined;
+  let facts = undefined;
+  if (rawFacts !== undefined && rawFacts !== null) {
+    try {
+      facts = {
+        chainId:
+          typeof rawFacts.chainId === 'bigint'
+            ? rawFacts.chainId
+            : BigInt(rawFacts.chainId as string | number),
+        delegate: String(rawFacts.delegate ?? ''),
+        bytecodeSize: Number(rawFacts.bytecodeSize ?? 0),
+        verified: Boolean(rawFacts.verified),
+        delegateAgeBlocks:
+          rawFacts.delegateAgeBlocks === undefined
+            ? null
+            : rawFacts.delegateAgeBlocks,
+      };
+    } catch {
+      sendJson(res, 400, { error: 'invalid explain input: facts.chainId is not a valid integer' });
+      logRequest(req, 400);
+      return;
+    }
+  }
+
+  const ruleIds = Array.isArray(parsed?.ruleIds)
+    ? (parsed.ruleIds as unknown[]).filter(
+        (id): id is string => typeof id === 'string',
+      )
+    : [];
+  const agentAddress =
+    typeof parsed?.agentAddress === 'string' ? parsed.agentAddress : '';
+
+  // explain() falls back to the template when no explainer endpoint is
+  // configured, so this endpoint is safe to call without an API key.
+  const result = await explain({
+    alert,
+    decision,
+    ruleIds,
+    policy,
+    memory,
+    facts,
+    agentAddress,
+  });
+  sendJson(res, 200, result);
+  logRequest(req, 200);
+}
+
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', `http://localhost:${PORT}`).pathname;
 
@@ -426,6 +673,26 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
   if (url === '/api/check-delegation' && req.method === 'POST') {
     await handleCheckDelegation(req, res);
+    return;
+  }
+
+  if (url === '/api/agents' && req.method === 'GET') {
+    await handleListAgents(req, res);
+    return;
+  }
+
+  if (url === '/api/agents' && req.method === 'POST') {
+    await handleUpsertAgent(req, res);
+    return;
+  }
+
+  if (url === '/api/agent-decisions' && req.method === 'GET') {
+    await handleListAgentDecisions(req, res);
+    return;
+  }
+
+  if (url === '/api/explain' && req.method === 'POST') {
+    await handleExplain(req, res);
     return;
   }
 
