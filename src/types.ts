@@ -93,7 +93,10 @@ export interface Eip7702Alert {
    *  `manual:<eoa>` for an on-demand delegated-EOA check,
    *  `massauth:<txHash>:<eoa>` for mass-authorization (P5),
    *  `batchphish:<txHash>:<eoa>` for batch phishing (P2),
-   *  `executor:<delegate>:<eoa>` for unguarded-executor exposure (P4). */
+   *  `executor:<delegate>:<eoa>` for unguarded-executor exposure (P4),
+   *  `approval:<txHash|history>:<wallet>:<token>:<spender>` for a risky
+   *  approval on a locked wallet, `risky-transfer:<txHash>:<wallet>`
+   *  for tokens leaving a locked wallet to a known drainer/sweeper. */
   id: string;
   level: AlertLevel;
   kind:
@@ -102,7 +105,9 @@ export interface Eip7702Alert {
     | 'delegated-eoa'
     | 'batch-phishing'
     | 'mass-authorization'
-    | 'executor-exposure';
+    | 'executor-exposure'
+    | 'risky-approval'
+    | 'risky-transfer';
   /** The delegating EOA (null for mass-delegation aggregates). */
   eoa: string | null;
   /** The contract the EOA delegated to. */

@@ -8,9 +8,12 @@
 </head>
 <body>
   <header class="header">
-    <div class="header-left">
-      <h1 class="product-name">ANTI EIP-7702</h1>
-      <p class="subtitle">Real-time EIP-7702 delegation alerts + live Uniswap honeypot detector - Ethereum mainnet</p>
+    <div class="brand">
+      <span class="logo-mark" aria-hidden="true">A</span>
+      <div class="header-left">
+        <h1 class="product-name">ANTI EIP-7702</h1>
+        <p class="subtitle">Real-time EIP-7702 delegation alerts + live Uniswap honeypot detector - Ethereum mainnet</p>
+      </div>
     </div>
     <div class="header-right">
       <div class="status-indicator">
@@ -30,11 +33,24 @@
     <nav class="tabs" role="tablist" aria-label="Dashboard sections">
       <button class="tab active" id="tab-eip7702" role="tab" aria-selected="true" aria-controls="panel-eip7702" data-tab="panel-eip7702" type="button">EIP-7702 Alerts</button>
       <button class="tab" id="tab-honeypot" role="tab" aria-selected="false" aria-controls="panel-honeypot" data-tab="panel-honeypot" type="button">Bonus scanner</button>
+      <button class="tab" id="tab-agents" role="tab" aria-selected="false" aria-controls="panel-agents" data-tab="panel-agents" type="button">My Agents</button>
     </nav>
 
     <div class="tab-panel" id="panel-eip7702" role="tabpanel" aria-labelledby="tab-eip7702">
     <section class="eip7702-section">
       <h2>EIP-7702 Delegation Alerts</h2>
+      <div class="alert-summary" id="alertSummary" hidden>
+        <span class="summary-chip critical"><span class="summary-dot"></span><strong id="countCritical">0</strong> Critical</span>
+        <span class="summary-chip high"><span class="summary-dot"></span><strong id="countHigh">0</strong> High</span>
+        <span class="summary-chip medium"><span class="summary-dot"></span><strong id="countMedium">0</strong> Medium</span>
+        <span class="summary-chip low"><span class="summary-dot"></span><strong id="countLow">0</strong> Low</span>
+      </div>
+      <button class="critical-banner" id="criticalBanner" type="button" hidden>
+        <span class="banner-label">Latest critical alert</span>
+        <span class="banner-kind" id="bannerKind"></span>
+        <span class="banner-delegate" id="bannerDelegate"></span>
+        <span class="banner-time" id="bannerTime"></span>
+      </button>
       <div class="eip7702-panel">
         <div class="panel-header">
           <div class="on-demand-check">
@@ -62,25 +78,20 @@
             <div class="result-box" id="delegationResult" hidden></div>
           </div>
         </div>
+      <section class="watchlist-section" id="watchlistSection">
+        <h3>Locked Wallets</h3>
+        <p class="watchlist-note" id="watchlistNote">Wallets locked in WATCH_WALLETS. Their approval history is checked for live risky approvals, and new approvals are watched as they land. Every finding carries a revoke instruction.</p>
+        <div class="alerts-feed" id="watchlistFeed">
+          <div class="empty-state" id="watchlistEmptyState">
+            <p>No locked wallets configured, or no live risky approvals found.</p>
+          </div>
+        </div>
+      </section>
+        <h3 class="feed-heading">Latest alerts</h3>
         <div class="alerts-feed" id="alertsFeed">
           <div class="empty-state" id="alertsEmptyState">
             <p>No delegation alerts yet - the watcher flags type-4 EIP-7702 delegations as they appear.</p>
           </div>
-        </div>
-      </div>
-    </section>
-    <section class="agents-section" id="agentsSection" hidden>
-      <h2>My Agents</h2>
-      <p class="agents-note">Demo seed agents. The deterministic engine still makes every decision; an agent only frames it in plain language and names the action its policy allows. No signing, no on-chain action, no private key anywhere.</p>
-      <div class="agents-list" id="agentsList">
-        <div class="empty-state" id="agentsEmptyState">
-          <p>No agents loaded. Start the server with MODE=agents to load the three demo agents.</p>
-        </div>
-      </div>
-      <h3>Recent agent decisions</h3>
-      <div class="agent-decisions" id="agentDecisions">
-        <div class="empty-state" id="decisionsEmptyState">
-          <p>No agent decisions yet. Decisions appear here as alerts are evaluated.</p>
         </div>
       </div>
     </section>
@@ -117,6 +128,24 @@
         <div class="empty-state" id="emptyState">
           <p>No audits yet - the listener is watching for new pools.</p>
           <p>Try an on-demand audit below.</p>
+        </div>
+      </div>
+    </section>
+    </div>
+
+    <div class="tab-panel" id="panel-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
+    <section class="agents-section" id="agentsSection">
+      <h2>My Agents</h2>
+      <p class="agents-note">Demo seed agents. The deterministic engine still makes every decision; an agent only frames it in plain language and names the action its policy allows. No signing, no on-chain action, no private key anywhere.</p>
+      <div class="agents-list" id="agentsList">
+        <div class="empty-state" id="agentsEmptyState">
+          <p>No agents loaded. Start the server with MODE=agents to load the three demo agents.</p>
+        </div>
+      </div>
+      <h3>Recent agent decisions</h3>
+      <div class="agent-decisions" id="agentDecisions">
+        <div class="empty-state" id="decisionsEmptyState">
+          <p>No agent decisions yet. Decisions appear here as alerts are evaluated.</p>
         </div>
       </div>
     </section>

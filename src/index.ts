@@ -10,6 +10,14 @@ import { startListener, fetchRecentPairs } from './listener.js';
 import { runAudit } from './engine.js';
 import { createServer, broadcast, broadcastAlert, getListenHost } from './server.js';
 import { createDelegationWatcher } from './eip7702Alert.js';
+import {
+  parseWatchWallets,
+  scanApprovalHistory,
+  createWatchlistWatcher,
+  findingToAlert,
+  type WatchlistFinding,
+} from './watchlist.js';
+import { loadWatchlist, saveWatchlist } from './store.js';
 import { onAlert as routerOnAlert } from './agents/router.js';
 import {
   buildNotifiersFromEnv,
@@ -140,10 +148,97 @@ async function main(): Promise<void> {
   });
   delegationWatcher.start();
 
+  // Locked-wallet watchlist (the product's core): the user locks their
+  // own wallet addresses in WATCH_WALLETS. At startup, scan each
+  // wallet's approval history over APPROVAL_HISTORY_BLOCKS and keep
+  // only approvals that are still live on chain. Then watch new blocks
+  // for fresh approvals and for tokens leaving to a known drainer.
+  // Read-only throughout: no signing, no transactions.
+  const watchWallets = parseWatchWallets(process.env.WATCH_WALLETS);
+  const historyBlocksRaw = Number(process.env.APPROVAL_HISTORY_BLOCKS ?? 20000);
+  const historyBlocks =
+    Number.isFinite(historyBlocksRaw) && historyBlocksRaw > 0 ? Math.floor(historyBlocksRaw) : 20000;
+  // Log queries go through the FALLBACK rpc only. The primary public
+  // node rejects address-less eth_getLogs outright, and the fallback
+  // transport would waste one failed round trip per chunk before
+  // reaching the RPC that actually answers (drpc, 100-block ranges).
+  const logsClient = createPublicClient({
+    chain: mainnet,
+    transport: http(RPC_URL_FALLBACK),
+  });
+  let watchlistWatcher: { start(): void; stop(): void } | null = null;
+  if (watchWallets.length > 0) {
+    console.log(`[watchlist] locked wallets: ${watchWallets.join(', ')} (history ${historyBlocks} blocks)`);
+    void (async () => {
+      try {
+        const head = await logsClient.getBlockNumber();
+        const fromBlock = head > BigInt(historyBlocks) ? head - BigInt(historyBlocks) : 0n;
+        const allFindings: WatchlistFinding[] = [];
+        let failedChunks = 0;
+        for (const wallet of watchWallets) {
+          const { findings, failedChunks: failed } = await scanApprovalHistory(logsClient, wallet, fromBlock, head);
+          failedChunks += failed;
+          for (const finding of findings) {
+            allFindings.push(finding);
+            const alert = findingToAlert(finding);
+            console.log(`[watchlist] [${finding.level}] risky approval wallet=${finding.wallet} token=${finding.token} spender=${finding.spender}`);
+            broadcastAlert(alert);
+            void notifyAll(notifiers, alertToNotifyEvent(alert), notifyOptions);
+          }
+        }
+        const previous = await loadWatchlist();
+        const merged = new Map<string, WatchlistFinding>();
+        for (const f of previous.findings) merged.set(f.id, f);
+        for (const f of allFindings) merged.set(f.id, f);
+        await saveWatchlist({
+          wallets: watchWallets,
+          findings: [...merged.values()],
+          updatedAt: new Date().toISOString(),
+        });
+        console.log(
+          `[watchlist] history scan done: ${allFindings.length} live risky approval(s)` +
+            (failedChunks > 0 ? `, ${failedChunks} chunk(s) failed - history is incomplete, re-scan on next restart` : ', full window scanned'),
+        );
+      } catch (error) {
+        console.error('[watchlist] history scan failed:', error);
+      }
+    })();
+    watchlistWatcher = createWatchlistWatcher({
+      client: logsClient,
+      wallets: watchWallets,
+      onFinding: (finding) => {
+        void (async () => {
+          try {
+            const state = await loadWatchlist();
+            const merged = new Map<string, WatchlistFinding>();
+            for (const f of state.findings) merged.set(f.id, f);
+            merged.set(finding.id, finding);
+            await saveWatchlist({
+              wallets: watchWallets,
+              findings: [...merged.values()],
+              updatedAt: new Date().toISOString(),
+            });
+          } catch (error) {
+            console.error('[watchlist] failed to save finding:', error);
+          }
+        })();
+      },
+      onAlert: (alert) => {
+        console.log(`[watchlist] [${alert.level}] ${alert.kind} eoa=${alert.eoa ?? '-'} delegate=${alert.delegate} ${alert.reason.slice(0, 120)}`);
+        broadcastAlert(alert);
+        void notifyAll(notifiers, alertToNotifyEvent(alert), notifyOptions);
+      },
+    });
+    watchlistWatcher.start();
+  } else {
+    console.log('[watchlist] no WATCH_WALLETS set: locked-wallet monitoring is off (set WATCH_WALLETS in .env to turn it on)');
+  }
+
   const shutdown = () => {
     console.log('Shutting down...');
     stop();
     delegationWatcher.stop();
+    watchlistWatcher?.stop();
     // server.close waits for established connections, and SSE
     // connections never end on their own: with a dashboard tab open
     // the process would hang here. Drop the live connections first,

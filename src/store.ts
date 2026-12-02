@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Audit, Eip7702Alert } from './types.js';
 import type { AgentDecision } from './agents/types.js';
+import type { WatchlistFinding } from './watchlist.js';
 
 const DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
 const FILE = path.join(DATA_DIR, 'audits.json');
@@ -139,4 +140,50 @@ export async function saveAgentDecision(
 export async function listAgentDecisions(limit = 50): Promise<AgentDecision[]> {
   const all = await loadAgentDecisions();
   return all.slice(0, limit);
+}
+
+// Locked-wallet watchlist state. One file data/watchlist.json holding
+// the locked wallets, their live risky-approval findings, and when the
+// history scan last ran. Same serialized-write pattern as the alerts.
+const WATCHLIST_FILE = path.join(DATA_DIR, 'watchlist.json');
+const MAX_WATCHLIST_FINDINGS = 200;
+
+export interface WatchlistState {
+  wallets: string[];
+  findings: WatchlistFinding[];
+  updatedAt: string | null;
+}
+
+export async function loadWatchlist(): Promise<WatchlistState> {
+  try {
+    const raw = await fs.readFile(WATCHLIST_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.findings)) {
+      return {
+        wallets: Array.isArray(parsed.wallets) ? parsed.wallets : [],
+        findings: parsed.findings as WatchlistFinding[],
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+      };
+    }
+    return { wallets: [], findings: [], updatedAt: null };
+  } catch {
+    return { wallets: [], findings: [], updatedAt: null };
+  }
+}
+
+let watchlistWriteQueue: Promise<void> = Promise.resolve();
+
+export async function saveWatchlist(state: WatchlistState): Promise<WatchlistState> {
+  const task = watchlistWriteQueue.then(async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    const trimmed = {
+      wallets: state.wallets,
+      findings: state.findings.slice(0, MAX_WATCHLIST_FINDINGS),
+      updatedAt: state.updatedAt,
+    };
+    await fs.writeFile(WATCHLIST_FILE, JSON.stringify(trimmed, null, 2), 'utf8');
+  });
+  watchlistWriteQueue = task.catch(() => {});
+  await task;
+  return state;
 }

@@ -115,6 +115,37 @@ export async function checkDelegation(
   }
 }
 
+// On-demand check verdict, as a pure function so it can be tested
+// without a live server. Rule order matches assessDelegationLevel
+// exactly: the allowlist is checked FIRST. A delegation to an
+// allowlisted smart-account implementation is capped at LOW, and a
+// mass-delegation signal never overrides that. (Live bug found 2 Dec
+// 2026: the endpoint checked the mass-delegation store first, so an
+// EOA delegating to the allowlisted Base EIP7702Proxy got CRITICAL
+// with a reason that quoted the allowlist text.)
+export function decideCheckDelegationLevel(args: {
+  delegate: string;
+  hasMassDelegationAlert: boolean;
+}): { level: AlertLevel; reason: string } {
+  if (isKnownGoodDelegate(args.delegate)) {
+    return {
+      level: 'low',
+      reason: `Delegate ${args.delegate} is on the allowlist of known good delegates (for example Coinbase or MetaMask wallets), so this delegation looks like a normal wallet setup and needs no action`,
+    };
+  }
+  if (args.hasMassDelegationAlert) {
+    return {
+      level: 'critical',
+      reason: `Mass delegation detected: ${args.delegate} has many EOAs delegating to it in a short window - mass-delegation pattern typical of drainers`,
+    };
+  }
+  return assessDelegationLevel({
+    delegate: args.delegate,
+    massCount: 0,
+    firstSeenRecently: true,
+  });
+}
+
 export function assessDelegationLevel(args: {
   delegate: string;
   massCount: number;

@@ -6,15 +6,15 @@ import { mainnet } from 'viem/chains';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listAudits, getAudit, saveAudit, listEip7702Alerts, saveEip7702Alert, listAgentDecisions } from './store.js';
+import { listAudits, getAudit, saveAudit, listEip7702Alerts, saveEip7702Alert, listAgentDecisions, loadWatchlist } from './store.js';
 import { listAgents, upsertAgent } from './agents/registry.js';
 import { explain } from './agents/explainer.js';
 import type { AgentDecision, AlertFacts, Policy, WalletAgent } from './agents/types.js';
 import { analyzeToken } from './analyzer.js';
 import { simulateTrade } from './simulator.js';
 import { scoreAudit } from './scorer.js';
-import type { Audit, Eip7702Alert, AlertLevel } from './types.js';
-import { checkDelegation, assessDelegationLevel, isKnownGoodDelegate } from './eip7702Alert.js';
+import type { Audit, Eip7702Alert } from './types.js';
+import { checkDelegation, decideCheckDelegationLevel } from './eip7702Alert.js';
 import { redactUrls } from './redact.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -360,6 +360,16 @@ async function handleListEip7702Alerts(req: IncomingMessage, res: ServerResponse
   logRequest(req, 200);
 }
 
+async function handleListWatchlist(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const state = await loadWatchlist();
+  sendJson(res, 200, {
+    wallets: state.wallets,
+    findings: state.findings,
+    updatedAt: state.updatedAt,
+  });
+  logRequest(req, 200);
+}
+
 async function handleCheckDelegation(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '', `http://localhost:${PORT}`);
   let address = url.searchParams.get('address') ?? '';
@@ -414,32 +424,17 @@ async function handleCheckDelegation(req: IncomingMessage, res: ServerResponse):
       return;
     }
 
-    // Delegated - determine alert level
+    // Delegated - determine alert level. The allowlist is checked
+    // first inside decideCheckDelegationLevel: a mass-delegation
+    // signal never overrides an allowlisted delegate (live bug found
+    // 2 Dec 2026: the old code checked the mass store first, so an
+    // EOA on the allowlisted Base EIP7702Proxy got CRITICAL).
     const delegate = result.delegate!;
     const existingAlerts = await listEip7702Alerts(200);
-    const massDelegationAlert = existingAlerts.find(
+    const hasMassDelegationAlert = existingAlerts.some(
       (a) => a.kind === 'mass-delegation' && a.delegate.toLowerCase() === delegate.toLowerCase()
     );
-
-    let level: AlertLevel;
-    let reason: string;
-
-    if (massDelegationAlert) {
-      level = 'critical';
-      reason = `Mass delegation detected: ${delegate} has ${massDelegationAlert.reason}`;
-    } else if (isKnownGoodDelegate(delegate)) {
-      level = 'low';
-      reason = `Delegate ${delegate} is on the allowlist of known good delegates (for example Coinbase or MetaMask wallets), so this delegation looks like a normal wallet setup and needs no action`;
-    } else {
-      // On-demand check: no window history, fresh/unverified delegate = HIGH
-      const assessment = assessDelegationLevel({
-        delegate,
-        massCount: 0,
-        firstSeenRecently: true,
-      });
-      level = assessment.level;
-      reason = assessment.reason;
-    }
+    const { level, reason } = decideCheckDelegationLevel({ delegate, hasMassDelegationAlert });
 
     // Save a 'delegated-eoa' alert
     const alert: Eip7702Alert = {
@@ -860,6 +855,11 @@ async function handleRequestInner(req: IncomingMessage, res: ServerResponse): Pr
 
   if (url === '/api/check-delegation' && req.method === 'POST') {
     await handleCheckDelegation(req, res);
+    return;
+  }
+
+  if (url === '/api/watchlist' && req.method === 'GET') {
+    await handleListWatchlist(req, res);
     return;
   }
 

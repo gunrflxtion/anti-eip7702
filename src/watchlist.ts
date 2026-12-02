@@ -1,0 +1,514 @@
+// Locked-wallet watchlist: the product's core is NOT scanning the whole
+// chain at random. The user locks their own wallet addresses in
+// WATCH_WALLETS, and this module watches exactly those wallets:
+//  - approval history: past ERC-20 Approval / ERC-721 ApprovalForAll
+//    events, checked against their CURRENT on-chain state (a revoked
+//    approval is not a finding);
+//  - live approvals: new Approval events from a locked wallet;
+//  - live transfers out to a known drainer/sweeper.
+// Every finding carries a revoke instruction: the user revokes as soon
+// as possible, it never waits for a dashboard visit. Read-only throughout:
+// no signing, no transactions, no private key anywhere.
+import { getAddress, type PublicClient } from 'viem';
+import {
+  isKnownGoodDelegate,
+  isKnownSweeper,
+  isDenylistedCaller,
+  isKnownExecutor,
+} from './eip7702Alert.js';
+import type { AlertLevel, Eip7702Alert } from './types.js';
+
+export const APPROVAL_TOPIC =
+  '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925';
+export const APPROVAL_FOR_ALL_TOPIC =
+  '0x17307eab39ab6107e8899845ad3d59bd9653f200f7b750d5d105a56ef6c9f5ff';
+export const TRANSFER_TOPIC =
+  '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+const ALLOWANCE_ABI = [
+  {
+    name: 'allowance',
+    type: 'function',
+    stateMutability: 'view',
+    inputs: [
+      { name: 'owner', type: 'address' },
+      { name: 'spender', type: 'address' },
+    ],
+    outputs: [{ name: '', type: 'uint256' }],
+  },
+] as const;
+
+const IS_APPROVED_FOR_ALL_ABI = [
+  {
+    name: 'isApprovedForAll',
+    type: 'function',
+    stateMutability: 'view',
+    inputs: [
+      { name: 'owner', type: 'address' },
+      { name: 'operator', type: 'address' },
+    ],
+    outputs: [{ name: '', type: 'bool' }],
+  },
+] as const;
+
+export type ApprovalKind = 'erc20' | 'erc721-all';
+
+export interface WatchlistFinding {
+  id: string;
+  wallet: string;
+  token: string;
+  spender: string;
+  kind: ApprovalKind;
+  level: AlertLevel;
+  reason: string;
+  blockNumber: number | null;
+  txHash: string | null;
+  /** True when the current on-chain allowance was read and is still live
+   *  (allowance > 0 / approved true). False when the check could not be
+   *  read (for example a non-ERC-20 token): the finding is kept, and the
+   *  reason says so. */
+  verifiedLive: boolean;
+  createdAt: string;
+}
+
+// Parse WATCH_WALLETS: comma-separated addresses. Invalid entries are
+// skipped (never fatal: one typo must not kill the whole watchlist).
+// Duplicates collapse case-insensitively, checksummed form is kept.
+export function parseWatchWallets(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const checksummed = getAddress(trimmed);
+      const key = checksummed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(checksummed);
+      }
+    } catch {
+      console.warn(`[watchlist] ignoring invalid WATCH_WALLETS entry: ${trimmed}`);
+    }
+  }
+  return out;
+}
+
+export function revokeLinks(wallet: string): { revokeCash: string; etherscan: string } {
+  return {
+    revokeCash: `https://revoke.cash/address/${wallet}`,
+    etherscan: `https://etherscan.io/tokenapprovalchecker?a=${wallet}`,
+  };
+}
+
+// The revoke instruction every approval finding carries. Plain words,
+// exact links, no em-dash.
+export function revokeInstruction(wallet: string, token: string, spender: string): string {
+  const links = revokeLinks(wallet);
+  return (
+    `Revoke as soon as possible: open ${links.revokeCash}, find token ${token} approved to ${spender}, and revoke it. ` +
+    `Etherscan Token Approval Checker works too: ${links.etherscan}. ` +
+    `Until you revoke, that spender can move the approved tokens.`
+  );
+}
+
+export function assessApproval(args: {
+  spender: string;
+  kind: ApprovalKind;
+}): { level: AlertLevel; reason: string } {
+  if (isKnownSweeper(args.spender)) {
+    return {
+      level: 'critical',
+      reason:
+        'spender is a known sweeper contract (Binance Oct 2026 sweeper). Any approved token can be taken the moment it lands. Revoke immediately.',
+    };
+  }
+  if (isDenylistedCaller(args.spender)) {
+    return {
+      level: 'critical',
+      reason:
+        'spender is a known drainer (denylist, 30 Nov 2026 case). Revoke immediately.',
+    };
+  }
+  if (isKnownGoodDelegate(args.spender)) {
+    return {
+      level: 'low',
+      reason: 'spender is a known good smart-account delegate (allowlisted). Normal wallet setup, no action needed.',
+    };
+  }
+  if (isKnownExecutor(args.spender)) {
+    return {
+      level: 'low',
+      reason: 'spender is a known Uniswap router. Approvals to it are normal for swaps, no action needed.',
+    };
+  }
+  return {
+    level: 'high',
+    reason:
+      'spender is an unverified contract. This approval lets it move your tokens. If you do not recognize it, revoke it.',
+  };
+}
+
+function paddedTopic(address: string): `0x${string}` {
+  return `0x${address.slice(2).padStart(64, '0')}` as `0x${string}`;
+}
+
+// Raw eth_getLogs via client.request. viem 2.58's getLogs action has NO
+// `topics` parameter: it builds topics from an ABI `event`/`events`
+// argument, and a raw `topics` array passed to it is silently dropped,
+// so the RPC gets an unfiltered query (drpc then fails with "query
+// exceeds max results 20000"). The raw request preserves topics
+// exactly, verified live against drpc 2 Dec 2026.
+async function fetchLogs(
+  client: PublicClient,
+  args: { fromBlock: bigint; toBlock: bigint; topics: (string | string[] | null)[] },
+): Promise<any[]> {
+  const hex = (n: bigint): `0x${string}` => `0x${n.toString(16)}` as `0x${string}`;
+  // Free RPCs fail intermittently under the server's concurrent load
+  // (live run 2 Dec 2026: 70 of 200 scan chunks failed with plain
+  // "RPC Request failed" while the same calls worked standalone).
+  // Retry with backoff instead of dropping the chunk on first failure.
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      return (await (client as any).request({
+        method: 'eth_getLogs',
+        params: [{ fromBlock: hex(args.fromBlock), toBlock: hex(args.toBlock), topics: args.topics }],
+      })) as any[];
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 400 * 2 ** attempt));
+      }
+    }
+  }
+  throw lastError;
+}
+
+function topicToAddress(topic: string | undefined): string | null {
+  if (!topic || topic.length < 42) return null;
+  try {
+    return getAddress(`0x${topic.slice(-40)}`);
+  } catch {
+    return null;
+  }
+}
+
+function readLogAmount(log: any): bigint {
+  try {
+    if (log.data && log.data !== '0x') return BigInt(log.data);
+  } catch {
+    // Unparsable data: treat as zero below.
+  }
+  return 0n;
+}
+
+export function findingToAlert(finding: WatchlistFinding): Eip7702Alert {
+  return {
+    id: `approval:${finding.txHash ?? 'history'}:${finding.wallet.toLowerCase()}:${finding.token.toLowerCase()}:${finding.spender.toLowerCase()}`,
+    level: finding.level,
+    kind: 'risky-approval',
+    eoa: finding.wallet,
+    delegate: finding.spender,
+    reason: finding.reason,
+    txHash: finding.txHash,
+    blockNumber: finding.blockNumber,
+    createdAt: finding.createdAt,
+  };
+}
+
+// Scan past approvals for one wallet, then keep only the ones that are
+// still live on chain right now. A historical approval that was later
+// revoked (allowance 0 / approved false) is not a finding. Verification
+// failures are kept and marked unverified instead of silently dropped.
+export async function scanApprovalHistory(
+  client: PublicClient,
+  wallet: string,
+  fromBlock: bigint,
+  toBlock: bigint,
+  // Free RPC tiers cap eth_getLogs ranges: drpc allows 100 blocks,
+  // publicnode rejects address-less log queries outright. Keep chunks
+  // at 100 so the scan works on the free fallback RPC. Deeper history
+  // needs a dedicated node or an Etherscan key, not bigger chunks.
+  chunkBlocks = 100,
+): Promise<{ findings: WatchlistFinding[]; failedChunks: number }> {
+  const paddedWallet = paddedTopic(wallet);
+  let failedChunks = 0;
+  // Latest log per (token, spender, kind): an approval supersedes an
+  // earlier one for the same pair, and a revoke (value 0 / approved
+  // false) supersedes a grant.
+  const latest = new Map<
+    string,
+    { token: string; spender: string; kind: ApprovalKind; blockNumber: number; txHash: string | null; live: boolean }
+  >();
+  for (let start = fromBlock; start <= toBlock; start += BigInt(chunkBlocks)) {
+    const end = start + BigInt(chunkBlocks) - 1n > toBlock ? toBlock : start + BigInt(chunkBlocks) - 1n;
+    let logs: any[];
+    try {
+      logs = await fetchLogs(client, {
+        fromBlock: start,
+        toBlock: end,
+        topics: [[APPROVAL_TOPIC, APPROVAL_FOR_ALL_TOPIC], [paddedWallet]],
+      });
+    } catch (error) {
+      // Log one line, not the whole RPC error object: a failed chunk
+      // used to dump ~50 KB of viem internals into the server log.
+      // The count is returned so the caller can say plainly when the
+      // scan is incomplete instead of reporting a clean zero.
+      failedChunks++;
+      const short = (error as any)?.shortMessage ?? (error as any)?.message ?? String(error);
+      console.warn(`[watchlist] getLogs failed for blocks ${start}-${end}, skipping chunk: ${short}`);
+      continue;
+    }
+    // Small pause between chunks: a burst of back-to-back log queries
+    // is what the free RPC chokes on under the server's concurrent load.
+    await new Promise((r) => setTimeout(r, 100));
+    for (const log of logs) {
+      const topic0 = (log.topics?.[0] ?? '').toLowerCase();
+      const token = log.address;
+      const spender = topicToAddress(log.topics?.[2]);
+      if (!token || !spender) continue;
+      if (topic0 === APPROVAL_TOPIC) {
+        // ERC-20 Approval (and single-token ERC-721 Approval, same
+        // topic): value 0 means the approval was revoked.
+        const value = readLogAmount(log);
+        const key = `${token.toLowerCase()}:${spender.toLowerCase()}:erc20`;
+        latest.set(key, {
+          token,
+          spender,
+          kind: 'erc20',
+          blockNumber: Number(log.blockNumber ?? 0),
+          txHash: log.transactionHash ?? null,
+          live: value > 0n,
+        });
+      } else if (topic0 === APPROVAL_FOR_ALL_TOPIC) {
+        // ERC-721 ApprovalForAll: data is a bool, false means revoked.
+        const approved = readLogAmount(log) !== 0n;
+        const key = `${token.toLowerCase()}:${spender.toLowerCase()}:erc721-all`;
+        latest.set(key, {
+          token,
+          spender,
+          kind: 'erc721-all',
+          blockNumber: Number(log.blockNumber ?? 0),
+          txHash: log.transactionHash ?? null,
+          live: approved,
+        });
+      }
+    }
+  }
+
+  const findings: WatchlistFinding[] = [];
+  for (const entry of latest.values()) {
+    if (!entry.live) continue; // revoked in history: not a finding
+    const assessment = assessApproval({ spender: entry.spender, kind: entry.kind });
+    if (assessment.level === 'low') continue; // allowlisted / router: recorded nowhere, no noise
+    // Verify the approval is still live on chain right now.
+    let verifiedLive = false;
+    let verifiable = true;
+    try {
+      if (entry.kind === 'erc20') {
+        const allowance = (await (client as any).readContract({
+          address: entry.token as `0x${string}`,
+          abi: ALLOWANCE_ABI,
+          functionName: 'allowance',
+          args: [wallet as `0x${string}`, entry.spender as `0x${string}`],
+        })) as bigint;
+        verifiedLive = allowance > 0n;
+      } else {
+        const approved = (await (client as any).readContract({
+          address: entry.token as `0x${string}`,
+          abi: IS_APPROVED_FOR_ALL_ABI,
+          functionName: 'isApprovedForAll',
+          args: [wallet as `0x${string}`, entry.spender as `0x${string}`],
+        })) as boolean;
+        verifiedLive = approved === true;
+      }
+    } catch {
+      // Not a standard ERC-20/721 (or the call failed): keep the
+      // finding, mark it unverified, say so in the reason.
+      verifiable = false;
+    }
+    if (verifiable && !verifiedLive) continue; // revoked after the scanned window
+    let reason = assessment.reason;
+    if (!verifiable) {
+      reason += ' Current allowance could not be verified on chain (non-standard token or RPC error). Check revoke.cash to confirm.';
+    }
+    reason += ` ${revokeInstruction(wallet, entry.token, entry.spender)}`;
+    findings.push({
+      id: `approval:history:${wallet.toLowerCase()}:${entry.token.toLowerCase()}:${entry.spender.toLowerCase()}:${entry.kind}`,
+      wallet,
+      token: getAddress(entry.token),
+      spender: getAddress(entry.spender),
+      kind: entry.kind,
+      level: assessment.level,
+      reason,
+      blockNumber: entry.blockNumber,
+      txHash: entry.txHash,
+      verifiedLive,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  return { findings, failedChunks };
+}
+
+// Live watcher for locked wallets. Polls new blocks for Approval and
+// Transfer logs where the locked wallet is the owner/sender. A fresh
+// risky approval fires immediately with its revoke instruction; a token
+// transfer out to a known drainer or sweeper fires as CRITICAL.
+export function createWatchlistWatcher(options: {
+  client: PublicClient;
+  wallets: string[];
+  onAlert?: (a: Eip7702Alert) => void;
+  onFinding?: (f: WatchlistFinding) => void;
+  pollIntervalMs?: number;
+}): { start(): void; stop(): void } {
+  const { client, wallets, onAlert, onFinding, pollIntervalMs = 12_000 } = options;
+  const paddedWallets = wallets.map((w) => paddedTopic(w));
+  const walletSet = new Set(wallets.map((w) => w.toLowerCase()));
+  let lastProcessedBlock: bigint | null = null;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const MAX_CATCHUP_BLOCKS = 100;
+
+  async function tick(): Promise<void> {
+    try {
+      const head = await client.getBlockNumber({ cacheTime: 0 });
+      if (lastProcessedBlock === null) {
+        lastProcessedBlock = head;
+        return;
+      }
+      if (head <= lastProcessedBlock) return;
+      const startBlock = lastProcessedBlock + 1n;
+      let processedUpTo = lastProcessedBlock;
+      for (let bn = startBlock; bn <= head; bn++) {
+        if (stopped) return;
+        if (bn - startBlock >= BigInt(MAX_CATCHUP_BLOCKS)) break;
+        try {
+          const logs = await fetchLogs(client, {
+            fromBlock: bn,
+            toBlock: bn,
+            topics: [[APPROVAL_TOPIC, APPROVAL_FOR_ALL_TOPIC, TRANSFER_TOPIC], paddedWallets],
+          });
+          for (const log of logs) {
+            const topic0 = (log.topics?.[0] ?? '').toLowerCase();
+            const token = log.address;
+            const owner = topicToAddress(log.topics?.[1]);
+            if (!owner || !walletSet.has(owner.toLowerCase())) continue;
+            if (topic0 === APPROVAL_TOPIC) {
+              const spender = topicToAddress(log.topics?.[2]);
+              if (!spender) continue;
+              const value = readLogAmount(log);
+              if (value === 0n) continue; // a revoke, not a grant
+              const assessment = assessApproval({ spender, kind: 'erc20' });
+              if (assessment.level === 'low') continue;
+              const finding: WatchlistFinding = {
+                id: `approval:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}:${token.toLowerCase()}:${spender.toLowerCase()}:erc20`,
+                wallet: owner,
+                token: getAddress(token),
+                spender: getAddress(spender),
+                kind: 'erc20',
+                level: assessment.level,
+                reason: `${assessment.reason} ${revokeInstruction(owner, token, spender)}`,
+                blockNumber: Number(log.blockNumber ?? bn),
+                txHash: log.transactionHash ?? null,
+                verifiedLive: true,
+                createdAt: new Date().toISOString(),
+              };
+              try {
+                onFinding?.(finding);
+              } catch (error) {
+                console.error('[watchlist] onFinding failed:', error);
+              }
+              try {
+                onAlert?.(findingToAlert(finding));
+              } catch (error) {
+                console.error('[watchlist] onAlert failed:', error);
+              }
+            } else if (topic0 === APPROVAL_FOR_ALL_TOPIC) {
+              const spender = topicToAddress(log.topics?.[2]);
+              if (!spender) continue;
+              if (readLogAmount(log) === 0n) continue; // revoked
+              const assessment = assessApproval({ spender, kind: 'erc721-all' });
+              if (assessment.level === 'low') continue;
+              const finding: WatchlistFinding = {
+                id: `approval:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}:${token.toLowerCase()}:${spender.toLowerCase()}:erc721-all`,
+                wallet: owner,
+                token: getAddress(token),
+                spender: getAddress(spender),
+                kind: 'erc721-all',
+                level: assessment.level,
+                reason: `${assessment.reason} ${revokeInstruction(owner, token, spender)}`,
+                blockNumber: Number(log.blockNumber ?? bn),
+                txHash: log.transactionHash ?? null,
+                verifiedLive: true,
+                createdAt: new Date().toISOString(),
+              };
+              try {
+                onFinding?.(finding);
+              } catch (error) {
+                console.error('[watchlist] onFinding failed:', error);
+              }
+              try {
+                onAlert?.(findingToAlert(finding));
+              } catch (error) {
+                console.error('[watchlist] onAlert failed:', error);
+              }
+            } else if (topic0 === TRANSFER_TOPIC) {
+              // Tokens leaving a locked wallet: only the known-bad
+              // recipients fire. Anything else is the user's own move.
+              const to = topicToAddress(log.topics?.[2]);
+              if (!to) continue;
+              if (!isKnownSweeper(to) && !isDenylistedCaller(to)) continue;
+              const alert: Eip7702Alert = {
+                id: `risky-transfer:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}`,
+                level: 'critical',
+                kind: 'risky-transfer',
+                eoa: owner,
+                delegate: to,
+                reason:
+                  `Tokens left your locked wallet to a known drainer/sweeper (${to}). ` +
+                  `If this was not you, check the transaction and revoke any approval to that address at once: ${revokeLinks(owner).revokeCash}.`,
+                txHash: log.transactionHash ?? null,
+                blockNumber: Number(log.blockNumber ?? bn),
+                createdAt: new Date().toISOString(),
+              };
+              try {
+                onAlert?.(alert);
+              } catch (error) {
+                console.error('[watchlist] onAlert failed:', error);
+              }
+            }
+          }
+        } catch (error) {
+          console.warn('[watchlist] Failed to fetch logs for block', bn, error);
+        }
+        processedUpTo = bn;
+      }
+      lastProcessedBlock = processedUpTo;
+    } catch (error) {
+      console.warn('[watchlist] Poll failed', error);
+    }
+  }
+
+  function start(): void {
+    if (stopped) return;
+    stopped = false;
+    (async () => {
+      while (!stopped) {
+        await tick();
+        if (!stopped) {
+          await new Promise((r) => (timer = setTimeout(r, pollIntervalMs)));
+        }
+      }
+    })();
+  }
+
+  function stop(): void {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+  }
+
+  return { start, stop };
+}

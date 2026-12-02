@@ -21,6 +21,15 @@ const template = document.getElementById('auditCardTemplate');
 // EIP-7702 elements
 const alertsFeed = document.getElementById('alertsFeed');
 const alertsEmptyState = document.getElementById('alertsEmptyState');
+const alertSummary = document.getElementById('alertSummary');
+const criticalBanner = document.getElementById('criticalBanner');
+const bannerKind = document.getElementById('bannerKind');
+const bannerDelegate = document.getElementById('bannerDelegate');
+const bannerTime = document.getElementById('bannerTime');
+const countCritical = document.getElementById('countCritical');
+const countHigh = document.getElementById('countHigh');
+const countMedium = document.getElementById('countMedium');
+const countLow = document.getElementById('countLow');
 const delegationForm = document.getElementById('delegationForm');
 const delegationInput = document.getElementById('delegationInput');
 const delegationBtn = document.getElementById('delegationBtn');
@@ -87,13 +96,23 @@ let isPolling = false;
 document.addEventListener('DOMContentLoaded', () => {
   setupTabs();
   setupTokenField();
+  setupCriticalBanner();
   loadInitialAudits();
   loadInitialAlerts();
+  loadWatchlist();
   connectSSE();
   setupForm();
   setupDelegationForm();
   setupModeToggle();
 });
+
+// The critical banner jumps to the alerts feed when tapped.
+function setupCriticalBanner() {
+  if (!criticalBanner) return;
+  criticalBanner.addEventListener('click', () => {
+    alertsFeed.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+}
 
 // Tabs: switching only toggles visibility, feeds keep their DOM and state
 function setupTabs() {
@@ -141,6 +160,54 @@ async function loadInitialAlerts() {
   } catch (err) {
     console.error('Initial alerts load failed:', err);
     showAlertsError('Failed to load delegation alerts');
+  }
+}
+
+// Locked wallets: findings render as alert cards (same template), in
+// their own feed. A finding maps to the alert shape: wallet as EOA,
+// spender as delegate, reason already carries the revoke instruction.
+const watchlistFeed = document.getElementById('watchlistFeed');
+const watchlistEmptyState = document.getElementById('watchlistEmptyState');
+const watchlistNote = document.getElementById('watchlistNote');
+
+async function loadWatchlist() {
+  if (!watchlistFeed) return;
+  try {
+    const res = await fetch(`${API_BASE}/watchlist`);
+    if (!res.ok) return;
+    const data = await res.json();
+    watchlistFeed.querySelectorAll('.alert-card').forEach(card => card.remove());
+    const findings = data.findings || [];
+    findings.forEach(finding => {
+      const clone = alertTemplate.content.cloneNode(true);
+      const card = clone.querySelector('.alert-card');
+      card.dataset.id = finding.id;
+      populateAlertCard(card, {
+        id: finding.id,
+        level: finding.level,
+        kind: 'risky-approval',
+        eoa: finding.wallet,
+        delegate: finding.spender,
+        reason: finding.reason,
+        txHash: finding.txHash,
+        createdAt: finding.createdAt,
+      });
+      watchlistFeed.insertBefore(clone, watchlistFeed.firstChild);
+    });
+    if (watchlistEmptyState) {
+      watchlistEmptyState.hidden = findings.length > 0;
+      if (findings.length === 0 && data.wallets && data.wallets.length > 0) {
+        watchlistEmptyState.querySelector('p').textContent =
+          `Locked wallet${data.wallets.length > 1 ? 's' : ''} ${data.wallets.map(formatAddress).join(', ')}: approval history scanned, no live risky approvals.`;
+      }
+    }
+    if (watchlistNote && data.wallets && data.wallets.length > 0) {
+      watchlistNote.textContent =
+        `Locked wallet${data.wallets.length > 1 ? 's' : ''}: ${data.wallets.join(', ')}. Approval history is checked for live risky approvals, and new approvals are watched as they land. Every finding carries a revoke instruction.` +
+        (data.updatedAt ? ` Last history scan: ${formatTime(data.updatedAt)}.` : '');
+    }
+  } catch (err) {
+    console.error('Failed to load watchlist:', err);
   }
 }
 
@@ -211,6 +278,7 @@ function startPollingFallback() {
     void pollAudits();
     void pollAlerts();
     void pollAgentDecisions();
+    void loadWatchlist();
   }, POLL_INTERVAL);
 }
 
@@ -269,6 +337,43 @@ function updateEmptyState() {
 // Alerts empty state
 function updateAlertsEmptyState() {
   alertsEmptyState.hidden = alerts.size > 0;
+  updateAlertSummary();
+}
+
+// Alert summary strip + latest critical banner, derived from the alerts
+// already in memory. Called from updateAlertsEmptyState so every path
+// that refreshes the feed (initial load, SSE, polling, on-demand check)
+// keeps the summary in sync.
+function updateAlertSummary() {
+  if (!alertSummary) return;
+  const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+  let latestCritical = null;
+  alerts.forEach(alert => {
+    if (counts[alert.level] !== undefined) counts[alert.level]++;
+    if (alert.level === 'critical' &&
+      (!latestCritical || new Date(alert.createdAt) > new Date(latestCritical.createdAt))) {
+      latestCritical = alert;
+    }
+  });
+  countCritical.textContent = counts.critical;
+  countHigh.textContent = counts.high;
+  countMedium.textContent = counts.medium;
+  countLow.textContent = counts.low;
+  alertSummary.hidden = false;
+  if (latestCritical) {
+    const kindLabels = {
+      'mass-authorization': 'Mass Authorization',
+      'mass-delegation': 'Mass Delegation',
+      'delegated-eoa': 'Delegated EOA',
+      'delegation': 'Delegation'
+    };
+    bannerKind.textContent = kindLabels[latestCritical.kind] || latestCritical.kind;
+    bannerDelegate.textContent = formatAddress(latestCritical.delegate);
+    bannerTime.textContent = formatTime(latestCritical.createdAt);
+    criticalBanner.hidden = false;
+  } else {
+    criticalBanner.hidden = true;
+  }
 }
 
 function showAlertsError(message) {
@@ -674,8 +779,9 @@ async function refreshAlerts() {
     const res = await fetch(`${API_BASE}/eip7702-alerts?limit=50`);
     if (!res.ok) return;
     const data = await res.json();
-    // Clear and re-add (simple approach for now)
-    alertsFeed.innerHTML = '';
+    // Remove only the cards: the empty state lives inside the feed and
+    // must survive a refresh so it can show again when the list is empty.
+    alertsFeed.querySelectorAll('.alert-card').forEach(card => card.remove());
     alerts.clear();
     data.alerts.forEach(alert => addAlertToFeed(alert));
     updateAlertsEmptyState();
@@ -719,12 +825,21 @@ function updateAlertCard(key, alert) {
 }
 
 function populateAlertCard(card, alert) {
+  // Level accent on the card itself (left border), kept in sync on update.
+  card.classList.remove('level-critical', 'level-high', 'level-medium', 'level-low');
+  card.classList.add(`level-${alert.level}`);
+
   // Kind
   const kindEl = card.querySelector('.alert-kind');
   const kindLabels = {
     'delegation': 'Delegation',
     'mass-delegation': 'Mass Delegation',
-    'delegated-eoa': 'On-Demand Check'
+    'delegated-eoa': 'On-Demand Check',
+    'risky-approval': 'Risky Approval',
+    'risky-transfer': 'Risky Transfer',
+    'batch-phishing': 'Batch Phishing',
+    'mass-authorization': 'Mass Authorization',
+    'executor-exposure': 'Executor Exposure'
   };
   kindEl.textContent = kindLabels[alert.kind] || alert.kind;
   
@@ -807,7 +922,9 @@ function setMode(next) {
   modeAgentsBtn.classList.toggle('btn-primary', agentsOn);
   modeEngineBtn.setAttribute('aria-pressed', String(!agentsOn));
   modeAgentsBtn.setAttribute('aria-pressed', String(agentsOn));
-  agentsSection.hidden = !agentsOn;
+  // The agents panel is its own tab now: the tab controls visibility.
+  // In engine mode the tab shows the empty state; switching to agents
+  // mode loads the demo agents.
   if (agentsOn) {
     void loadAgents();
     void loadAgentDecisions();
