@@ -659,3 +659,52 @@ describe('locked-wallet delegation auto-detect', () => {
     assert.strictEqual(alerts.length, 0);
   });
 });
+
+describe('failed block retry (P0-3, review 2 Dec 2026)', () => {
+  test('a block whose log query fails is retried on the next tick, not skipped', async () => {
+    const targetBlock = 1001n;
+    const log = {
+      address: TOKEN,
+      topics: [APPROVAL_TOPIC, padded(WALLET), padded(UNKNOWN_SPENDER)],
+      data: `0x${(1000n).toString(16).padStart(64, '0')}`,
+      blockNumber: targetBlock,
+      transactionHash: `0x${'66'.repeat(32)}`,
+    };
+    let tickCount = 0;
+    let requestCalls = 0;
+    const client = createMockClient({
+      getBlockNumber: async () => {
+        tickCount++;
+        return tickCount === 1 ? 1000n : targetBlock;
+      },
+      request: async ({ params }: any) => {
+        requestCalls++;
+        // The first tick's main query fails all 4 fetchLogs attempts
+        // (transient RPC failure). The next tick must retry the same
+        // block and see the log; the old code marked the block
+        // processed anyway and the approval was lost forever.
+        if (requestCalls <= 4) throw new Error('RPC Request failed');
+        const topics = params[0].topics;
+        const isMainQuery =
+          Array.isArray(topics?.[0]) && topics[0].includes(APPROVAL_TOPIC);
+        return isMainQuery && BigInt(params[0].fromBlock) === targetBlock ? [log] : [];
+      },
+    });
+    const findings: WatchlistFinding[] = [];
+    const watcher = createWatchlistWatcher({
+      chain: ETH,
+      client,
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onFinding: (f) => findings.push(f),
+    });
+    watcher.start();
+    const deadline = Date.now() + 15000;
+    while (findings.length < 1 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    watcher.stop();
+    assert.strictEqual(findings.length, 1);
+    assert.strictEqual(findings[0].level, 'high');
+  });
+});

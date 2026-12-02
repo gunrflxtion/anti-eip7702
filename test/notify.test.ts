@@ -67,9 +67,13 @@ describe('buildNotifiersFromEnv', () => {
     assert.deepStrictEqual(buildNotifiersFromEnv({}), []);
   });
 
-  test('Telegram token without a chat id stays off', () => {
+  test('Telegram token without a global chat id still builds the notifier', () => {
+    // P0-2 (review 2 Dec 2026): the chat id can come per event from
+    // the wallet owner's WATCH_WALLETS entry, so requiring the
+    // global id here silently built zero Telegram notifiers for a
+    // per-owner setup and every alert went nowhere.
     const found = buildNotifiersFromEnv({ TELEGRAM_BOT_TOKEN: '123456:ABC-DEF' });
-    assert.deepStrictEqual(found, []);
+    assert.deepStrictEqual(found.map((n) => n.name), ['telegram']);
   });
 
   test('Telegram token plus chat id turns Telegram on', () => {
@@ -236,6 +240,29 @@ describe('channel payloads (mocked fetch)', () => {
       makeMockFetch([], false, 403),
     );
     await assert.rejects(notifier.send(SAMPLE_EVENT), /Telegram send failed: HTTP 403/);
+  });
+
+  test('Telegram with no configured chat id sends to the event chat id', async () => {
+    const calls: { url: string; init: any }[] = [];
+    const notifier = createTelegramNotifier(
+      '123456:ABC-DEF',
+      undefined,
+      makeMockFetch(calls),
+    );
+    await notifier.send({ ...SAMPLE_EVENT, chatId: '999' });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(JSON.parse(calls[0].init.body).chat_id, '999');
+  });
+
+  test('Telegram with no chat id anywhere fails loudly instead of sending to nowhere', async () => {
+    const calls: { url: string; init: any }[] = [];
+    const notifier = createTelegramNotifier(
+      '123456:ABC-DEF',
+      undefined,
+      makeMockFetch(calls),
+    );
+    await assert.rejects(notifier.send(SAMPLE_EVENT), /no chat id/);
+    assert.strictEqual(calls.length, 0);
   });
 
   test('Discord posts content with the title in bold', async () => {

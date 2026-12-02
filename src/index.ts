@@ -17,7 +17,7 @@ import {
   findingToAlert,
   type WatchlistFinding,
 } from './watchlist.js';
-import { loadWatchlist, saveWatchlist, saveEip7702Alert } from './store.js';
+import { loadWatchlist, saveWatchlist, saveEip7702Alert, loadEip7702Alerts } from './store.js';
 import { parseWatchEntries, type WatchEntry } from './watchEntries.js';
 import { routeNotifyEvent } from './notifyRouter.js';
 import {
@@ -103,6 +103,21 @@ async function main(): Promise<void> {
   // owner chat id and for chain-wide alerts (eoa null).
   const watchEntries: WatchEntry[] = parseWatchEntries(process.env.WATCH_WALLETS);
   const fallbackChatId = process.env.TELEGRAM_CHAT_ID || undefined;
+  // Telegram per-owner routing needs somewhere to send: when the
+  // bot token is set but there is no global chat id, every watch
+  // entry must carry its own chatId. Fail fast with a clear message
+  // instead of silently dropping every alert. (When no bot token is
+  // set at all, Telegram is simply off and dashboard + console
+  // still work, so nothing to validate.)
+  if (process.env.TELEGRAM_BOT_TOKEN && !fallbackChatId) {
+    const missing = watchEntries.filter((e) => !e.chatId);
+    if (missing.length > 0) {
+      console.error(
+        `[config] TELEGRAM_BOT_TOKEN is set but TELEGRAM_CHAT_ID is empty, and ${missing.length} watch ${missing.length === 1 ? 'entry has' : 'entries have'} no chatId (${missing.map((e) => e.address).join(', ')}). Add addr:owner:chatId for each wallet, or set TELEGRAM_CHAT_ID as the fallback. Refusing to start.`,
+      );
+      process.exit(1);
+    }
+  }
   async function notifyRouted(alert: Eip7702Alert): Promise<void> {
     const event = routeNotifyEvent(
       alertToNotifyEvent(alert),
@@ -111,6 +126,26 @@ async function main(): Promise<void> {
       fallbackChatId,
     );
     await notifyAll(notifiers, event, notifyOptions);
+  }
+
+  // Agents mode: fan one alert out to the registered wallet agents.
+  // The router evaluates every agent and returns decisions; each
+  // decision sends one notification. Engine mode never calls this.
+  // Every alert source funnels through here (chain-wide delegation
+  // watcher, locked-wallet watchlist, swap enrichment) so agents
+  // mode actually sees the product's alerts instead of none.
+  function fanOutToAgents(alert: Eip7702Alert): void {
+    if (MODE !== 'agents') return;
+    routerOnAlert(alert)
+      .then((decisions) => {
+        // One decision sends one notification.
+        for (const decision of decisions) {
+          void notifyAll(notifiers, decisionToNotifyEvent(decision), notifyOptions);
+        }
+      })
+      .catch((error) => {
+        console.error('[agents] router failed:', error);
+      });
   }
 
   // Random pool scanner: only when ENABLE_POOL_SCANNER=true. The
@@ -192,18 +227,7 @@ async function main(): Promise<void> {
       // Routed: the wallet owner's chat id when the alert is about
       // one locked wallet, else the global chat id.
       void notifyRouted(alert);
-      if (MODE === 'agents') {
-        routerOnAlert(alert)
-          .then((decisions) => {
-            // One decision sends one notification.
-            for (const decision of decisions) {
-              void notifyAll(notifiers, decisionToNotifyEvent(decision), notifyOptions);
-            }
-          })
-          .catch((error) => {
-            console.error('[agents] router failed:', error);
-          });
-      }
+      fanOutToAgents(alert);
     },
   });
   if (ENABLE_DELEGATION_WATCHER) {
@@ -255,14 +279,26 @@ async function main(): Promise<void> {
             head,
           );
           failedChunks += failed;
+          // Ids already notified on a previous run: a restart
+          // re-scans the same window, so without this every live
+          // approval is re-notified to every owner on every restart.
+          // The alert is still saved (dedupe by id) and broadcast;
+          // only the notify is skipped for ids already sent. A new
+          // approval for the same pair gets a new tx hash in its id,
+          // so it still notifies.
+          const alreadySent = new Set((await loadEip7702Alerts()).map((a) => a.id));
           for (const finding of findings) {
             allFindings.push(finding);
             const alert = findingToAlert(finding);
             // History finding: the notify title says so.
             alert.detail = 'live approval from history';
-            console.log(`[watchlist] [${chainCfg.slug}] [${finding.level}] risky approval wallet=${finding.wallet} token=<redacted>{finding.token} spender=${finding.spender}`);
+            console.log(`[watchlist] [${chainCfg.slug}] [${finding.level}] risky approval wallet=${finding.wallet} token=${finding.token} spender=${finding.spender}`);
+            await saveEip7702Alert(alert);
             broadcastAlert(alert);
-            void notifyRouted(alert);
+            if (!alreadySent.has(alert.id)) {
+              void notifyRouted(alert);
+              alreadySent.add(alert.id);
+            }
           }
         }
         console.log(
@@ -317,6 +353,7 @@ async function main(): Promise<void> {
       await saveEip7702Alert(alert);
       broadcastAlert(alert);
       await notifyRouted(alert);
+      fanOutToAgents(alert);
     });
     const watcher = createWatchlistWatcher({
       client: chainLogsClient,
@@ -351,6 +388,7 @@ async function main(): Promise<void> {
         void saveEip7702Alert(alert);
         broadcastAlert(alert);
         void notifyRouted(alert);
+        fanOutToAgents(alert);
       },
     });
     return { watcher, scan };

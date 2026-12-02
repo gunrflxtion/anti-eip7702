@@ -51,7 +51,7 @@ An audit with no signal at all (no contract data readable, no GoPlus record, no 
 - Binance, 29 Oct 2026: about $6.3 billion left hot wallets on ten chains. On Ethereum, one transaction carried 50 EIP-7702 authorizations for a single wallet, all pointing at one freshly deployed sweeper, and about $2.5 billion moved in one call.
 - 30 Nov 2026: a user lost 120.06 USDT on BNB Chain after their wallet was delegated without them remembering it. The attacker called the wallet with swap calldata and the delegated code executed it.
 - Most free checkers are on-demand; this one runs continuously from startup and pushes alerts to a live feed.
-- That needs one honest correction. Two tools already watch the chain and alert on their own: @globalmpc/hot-wallet-watch (free, MIT, watches block by block and pushes JSON alerts) and Chainitor (hosted, checks every 1-5 minutes, alerts to Slack, Telegram, email, or webhook). Both only watch wallets you register on a watchlist. This one has no watchlist: it watches the whole chain, so it can catch an attack on a wallet nobody registered, and it adds a 7-pattern taxonomy built from real incidents plus a honeypot detector in the same dashboard.
+- That needs one honest correction. Two tools already watch the chain and alert on their own: @globalmpc/hot-wallet-watch (free, MIT, watches block by block and pushes JSON alerts) and Chainitor (hosted, checks every 1-5 minutes, alerts to Slack, Telegram, email, or webhook). Both only watch wallets you register on a watchlist. This one watches the wallets you lock in (WATCH_WALLETS) across 22 chains, with a chain-wide scanner that is off by default, and it adds a 7-pattern taxonomy built from real incidents plus a honeypot detector in the same dashboard.
 
 ## How it compares
 
@@ -104,7 +104,7 @@ Optional channels only activate when their env vars are set. Put them in `.env`:
 
 Each channel is tried on its own with a 5 second timeout. One channel failing never stops the others and never stops the watcher. One alert sends one notification, and one agent decision sends one notification.
 
-Two knobs keep the channels quiet without losing anything important. `NOTIFY_MIN_LEVEL` (low, medium, high, critical; default low) drops every event below that level, so `NOTIFY_MIN_LEVEL=high` during a demo keeps LOW and MEDIUM noise out of Telegram and Discord. `NOTIFY_COOLDOWN_MS` (default 0, off) sends repeat events about the same delegate, or the same agent decision, only once per window; CRITICAL events always bypass the cooldown. The dashboard feed and the console log are not filtered: they always show everything.
+Two knobs keep the channels quiet without losing anything important. `NOTIFY_MIN_LEVEL` (low, medium, high, critical; the shipped config sets high) drops every event below that level, so high keeps LOW and MEDIUM noise out of Telegram and Discord. `NOTIFY_COOLDOWN_MS` (default 0, off) sends repeat events about the same delegate, or the same agent decision, only once per window; CRITICAL events always bypass the cooldown. The dashboard feed and the console log are not filtered: they always show everything.
 
 WhatsApp is not in this build. The WhatsApp Business API needs a business account, verification, and approved message templates, not just an API key. A small webhook receiver that forwards to WhatsApp is the honest next step, not a fake direct integration.
 
@@ -131,7 +131,7 @@ WhatsApp is not in this build. The WhatsApp Business API needs a business accoun
 npm test
 ```
 
-157 tests: 154 run offline with mocked clients, and 3 live tests (analyzer and simulator) need network access to mainnet RPC and GoPlus, so they only run with `LIVE_TESTS=1`. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
+252 tests: most run offline with mocked clients, and 3 live tests (analyzer and simulator) need network access to mainnet RPC and GoPlus, so they only run with `LIVE_TESTS=1`. See `REPORT-eip7702.md` for the pattern-by-pattern coverage.
 
 ## License
 

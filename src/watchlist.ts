@@ -865,7 +865,16 @@ export function createWatchlistWatcher(options: {
           }
         } catch (error) {
           const short = (error as any)?.shortMessage ?? (error as any)?.message ?? String(error);
-          console.warn(`[watchlist] [${chain.slug}] Failed to fetch logs for block ${bn}: ${short}`);
+          console.warn(`[watchlist] [${chain.slug}] Failed to fetch logs for block ${bn}: ${short}. Block will be retried on the next tick, not skipped.`);
+          // Do NOT advance past a failed block: its approvals,
+          // transfers and swap legs would be lost forever with no
+          // trace on the dashboard. Break out and let the next tick
+          // retry the same block (fetchLogs already retried 4x
+          // inside). A block that fails forever stalls this chain's
+          // watcher visibly in the log instead of silently dropping
+          // events, which is the worse failure for a security
+          // product.
+          break;
         }
         processedUpTo = bn;
       }

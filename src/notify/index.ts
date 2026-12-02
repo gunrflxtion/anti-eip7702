@@ -59,9 +59,19 @@ export function buildNotifiersFromEnv(
   fetchFn: FetchFn = fetch,
 ): Notifier[] {
   const notifiers: Notifier[] = [];
-  if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
+  // A bot token alone builds the notifier: the chat id can come
+  // per event from the wallet owner's WATCH_WALLETS entry
+  // (addr:owner:chatId), with the global TELEGRAM_CHAT_ID only as
+  // the fallback. Requiring the global id here meant a per-owner
+  // setup (token + per-owner chats, no global chat) silently built
+  // zero Telegram notifiers and every alert went nowhere.
+  if (env.TELEGRAM_BOT_TOKEN) {
     notifiers.push(
-      createTelegramNotifier(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, fetchFn),
+      createTelegramNotifier(
+        env.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_CHAT_ID || undefined,
+        fetchFn,
+      ),
     );
   }
   if (env.DISCORD_WEBHOOK_URL) {
