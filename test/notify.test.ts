@@ -318,7 +318,11 @@ describe('message builders', () => {
     const event = alertToNotifyEvent(SAMPLE_ALERT);
     assert.strictEqual(event.kind, 'alert');
     assert.strictEqual(event.level, 'critical');
-    assert.strictEqual(event.title, 'CRITICAL EIP-7702 mass-delegation');
+    // Label table (2 Dec 2026): critical delegation warns critically.
+    assert.strictEqual(
+      event.title,
+      'CRITICAL WARNING · delegation · delegate 0xe6B9...43ed',
+    );
     assert.ok(event.body.includes(SAMPLE_ALERT.reason));
     assert.ok(event.body.includes(SAMPLE_ALERT.delegate));
     assert.ok(!event.title.includes('\u2014') && !event.body.includes('\u2014'));
@@ -333,5 +337,68 @@ describe('message builders', () => {
     assert.ok(event.title.includes('0x3333...3333'));
     assert.ok(event.body.includes(SAMPLE_DECISION.headline));
     assert.ok(!event.title.includes('\u2014') && !event.body.includes('\u2014'));
+  });
+});
+
+describe('notify label table (user, 2 Dec 2026)', () => {
+  const base = (over: Partial<Eip7702Alert>): Eip7702Alert => ({
+    id: 'x',
+    level: 'high',
+    kind: 'tx-alert',
+    eoa: '0x1E3623906579C43Ccc6d4E2975eF1f8B42c61D09',
+    delegate: '0x1111111111111111111111111111111111111111',
+    reason: 'r',
+    txHash: null,
+    blockNumber: 1,
+    createdAt: new Date().toISOString(),
+    ...over,
+  });
+
+  test('tx transfer in/out is ALERT with the formatted amount', () => {
+    const event = alertToNotifyEvent(
+      base({ kind: 'tx-alert', detail: 'transfer in · 120 USDC' }),
+    );
+    assert.strictEqual(event.title, 'ALERT · transfer in · 120 USDC');
+  });
+
+  test('NFT in/out is ALERT with token id and collection', () => {
+    const event = alertToNotifyEvent(
+      base({ kind: 'nft-transfer', detail: 'NFT #123 in · Collection X' }),
+    );
+    assert.strictEqual(event.title, 'ALERT · NFT #123 in · Collection X');
+  });
+
+  test('fresh approval is WARNING with the spender', () => {
+    const event = alertToNotifyEvent(
+      base({
+        kind: 'risky-approval',
+        detail: 'approval · spender 0x1111...1111',
+      }),
+    );
+    assert.strictEqual(event.title, 'WARNING · approval · spender 0x1111...1111');
+  });
+
+  test('dangerous approval history is WARNING', () => {
+    const event = alertToNotifyEvent(
+      base({ kind: 'risky-approval', detail: 'live approval from history' }),
+    );
+    assert.strictEqual(event.title, 'WARNING · live approval from history');
+  });
+
+  test('7702 delegation is WARNING with the delegate', () => {
+    const event = alertToNotifyEvent(
+      base({
+        kind: 'delegation',
+        detail: 'delegation · delegate 0x7702...7176',
+      }),
+    );
+    assert.strictEqual(event.title, 'WARNING · delegation · delegate 0x7702...7176');
+  });
+
+  test('known-bad approval is CRITICAL WARNING', () => {
+    const event = alertToNotifyEvent(
+      base({ kind: 'risky-approval', level: 'critical' }),
+    );
+    assert.strictEqual(event.title, 'CRITICAL WARNING · approval to known sweeper');
   });
 });

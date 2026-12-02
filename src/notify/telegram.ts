@@ -26,7 +26,10 @@ export function createTelegramNotifier(
           {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ chat_id: chatId, text }),
+            // Per-event owner chat id wins; the configured chat id is
+            // the fallback for chain-wide alerts and alerts whose
+            // wallet has no owner chat id set.
+            body: JSON.stringify({ chat_id: event.chatId ?? chatId, text }),
             signal: controller.signal,
           },
         );

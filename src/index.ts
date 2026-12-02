@@ -17,7 +17,17 @@ import {
   findingToAlert,
   type WatchlistFinding,
 } from './watchlist.js';
-import { loadWatchlist, saveWatchlist } from './store.js';
+import { loadWatchlist, saveWatchlist, saveEip7702Alert } from './store.js';
+import { parseWatchEntries, type WatchEntry } from './watchEntries.js';
+import { routeNotifyEvent } from './notifyRouter.js';
+import {
+  enrichSwap,
+  createEnrichQueue,
+  createTokenMetaCache,
+  formatTokenAmount,
+} from './enrich.js';
+import type { InferredSwap } from './swapInfer.js';
+import type { Eip7702Alert } from './types.js';
 import { onAlert as routerOnAlert } from './agents/router.js';
 import {
   buildNotifiersFromEnv,
@@ -37,6 +47,13 @@ const MODE = process.env.MODE === 'agents' ? 'agents' : 'engine';
 const RPC_URL = process.env.RPC_URL ?? 'https://ethereum.publicnode.com';
 const RPC_URL_FALLBACK = process.env.RPC_URL_FALLBACK ?? 'https://eth.drpc.org';
 const PORT = Number(process.env.PORT ?? 3000);
+// Random pool scanner: OFF by default. The product watches the user's
+// own locked wallets, not random new pools. Set ENABLE_POOL_SCANNER=true
+// only for a demo of the old chain-wide audit feed.
+const ENABLE_POOL_SCANNER = process.env.ENABLE_POOL_SCANNER === 'true';
+// Tx + NFT movement alerts: on by default, TX_ALERTS=false turns the
+// movement stream off (risky approvals and risky transfers still fire).
+const TX_ALERTS = process.env.TX_ALERTS !== 'false';
 const _minLiquidity = Number(process.env.MIN_LIQUIDITY_USD ?? 1000);
 const MIN_LIQUIDITY_USD =
   Number.isFinite(_minLiquidity) && _minLiquidity >= 0 ? _minLiquidity : 1000;
@@ -67,6 +84,25 @@ async function main(): Promise<void> {
     `[notify] active channels: ${notifiers.length > 0 ? notifiers.map((n) => n.name).join(', ') : 'dashboard + console only'}, min level ${notifyOptions.minLevel ?? 'low'}${(notifyOptions.cooldownMs ?? 0) > 0 ? `, cooldown ${notifyOptions.cooldownMs}ms` : ''}`,
   );
 
+  // Locked-wallet entries (addr:owner:chatId) for per-owner routing.
+  // The global TELEGRAM_CHAT_ID stays the fallback for alerts with no
+  // owner chat id and for chain-wide alerts (eoa null).
+  const watchEntries: WatchEntry[] = parseWatchEntries(process.env.WATCH_WALLETS);
+  const fallbackChatId = process.env.TELEGRAM_CHAT_ID || undefined;
+  async function notifyRouted(alert: Eip7702Alert): Promise<void> {
+    const event = routeNotifyEvent(
+      alertToNotifyEvent(alert),
+      watchEntries,
+      alert,
+      fallbackChatId,
+    );
+    await notifyAll(notifiers, event, notifyOptions);
+  }
+
+  // Random pool scanner: only when ENABLE_POOL_SCANNER=true. The
+  // product watches the user's own locked wallets, not random pools.
+  let stopListener: () => void = () => {};
+  if (ENABLE_POOL_SCANNER) {
   // Backfill a few recent pools so the feed is not empty at startup.
   try {
     const head = await client.getBlockNumber();
@@ -118,6 +154,10 @@ async function main(): Promise<void> {
       }
     },
   });
+    stopListener = stop;
+  } else {
+    console.log('[scanner] pool scanner off (ENABLE_POOL_SCANNER=false): watching locked wallets only');
+  }
 
   // EIP-7702 delegation watcher: flags type-4 authorizations, mass
   // delegations, batch phishing, mass authorizations, unguarded executors
@@ -130,8 +170,10 @@ async function main(): Promise<void> {
       broadcastAlert(alert);
       // One alert sends one notification, in both modes. The call is
       // fire-and-forget on purpose: a slow channel must never hold
-      // up the watcher, and notifyAll never throws anyway.
-      void notifyAll(notifiers, alertToNotifyEvent(alert), notifyOptions);
+      // up the watcher, and notifyRouted never throws anyway.
+      // Routed: the wallet owner's chat id when the alert is about
+      // one locked wallet, else the global chat id.
+      void notifyRouted(alert);
       if (MODE === 'agents') {
         routerOnAlert(alert)
           .then((decisions) => {
@@ -181,9 +223,11 @@ async function main(): Promise<void> {
           for (const finding of findings) {
             allFindings.push(finding);
             const alert = findingToAlert(finding);
+            // History finding: the notify title says so.
+            alert.detail = 'live approval from history';
             console.log(`[watchlist] [${finding.level}] risky approval wallet=${finding.wallet} token=${finding.token} spender=${finding.spender}`);
             broadcastAlert(alert);
-            void notifyAll(notifiers, alertToNotifyEvent(alert), notifyOptions);
+            void notifyRouted(alert);
           }
         }
         const previous = await loadWatchlist();
@@ -203,9 +247,49 @@ async function main(): Promise<void> {
         console.error('[watchlist] history scan failed:', error);
       }
     })();
+    // Async enrichment worker (off the 12s poll hot path): swap
+    // candidates from the watcher get their pool/dex attached here
+    // from the tx receipt, then one swap alert is saved + notified.
+    // A swap notifies once, after enrichment, never raw.
+    const metaCache = createTokenMetaCache(client);
+    const enrichQueue = createEnrichQueue<InferredSwap>(async (swap) => {
+      const enriched = await enrichSwap(client, swap);
+      const metaIn = await metaCache.getMeta(swap.tokenIn);
+      const metaOut = await metaCache.getMeta(swap.tokenOut);
+      const amountIn = formatTokenAmount(swap.amountIn, metaIn, swap.tokenIn);
+      const amountOut = formatTokenAmount(swap.amountOut, metaOut, swap.tokenOut);
+      const flagged =
+        enriched.tokenInRisk === 'flagged' || enriched.tokenOutRisk === 'flagged';
+      const detail =
+        `swap · ${amountOut} -> ${amountIn}` +
+        (enriched.route ? ` via ${enriched.route.dex}` : ' (inferred, no Swap log)');
+      const alert: Eip7702Alert = {
+        id: `swap:${swap.txHash}:${swap.wallet.toLowerCase()}`,
+        level: flagged ? 'critical' : 'high',
+        kind: 'swap',
+        eoa: swap.wallet,
+        delegate: enriched.route?.pool ?? swap.tokenIn,
+        reason:
+          `Swap inferred for your locked wallet ${swap.wallet}: ` +
+          `${amountOut} -> ${amountIn} in tx ${swap.txHash}.` +
+          (enriched.route
+            ? ` Pool ${enriched.route.pool} (${enriched.route.dex}).`
+            : ' No pool Swap log found in the receipt, so this is an inference from the wallet transfers, not a confirmed pool swap.') +
+          (flagged ? ' One of the tokens is flagged.' : ''),
+        txHash: swap.txHash,
+        blockNumber: swap.blockNumber,
+        createdAt: new Date().toISOString(),
+        detail,
+      };
+      await saveEip7702Alert(alert);
+      broadcastAlert(alert);
+      await notifyRouted(alert);
+    });
     watchlistWatcher = createWatchlistWatcher({
       client: logsClient,
       wallets: watchWallets,
+      txAlerts: TX_ALERTS,
+      onSwapCandidate: (swap) => enrichQueue.enqueue(swap),
       onFinding: (finding) => {
         void (async () => {
           try {
@@ -226,7 +310,7 @@ async function main(): Promise<void> {
       onAlert: (alert) => {
         console.log(`[watchlist] [${alert.level}] ${alert.kind} eoa=${alert.eoa ?? '-'} delegate=${alert.delegate} ${alert.reason.slice(0, 120)}`);
         broadcastAlert(alert);
-        void notifyAll(notifiers, alertToNotifyEvent(alert), notifyOptions);
+        void notifyRouted(alert);
       },
     });
     watchlistWatcher.start();
@@ -236,7 +320,7 @@ async function main(): Promise<void> {
 
   const shutdown = () => {
     console.log('Shutting down...');
-    stop();
+    stopListener();
     delegationWatcher.stop();
     watchlistWatcher?.stop();
     // server.close waits for established connections, and SSE

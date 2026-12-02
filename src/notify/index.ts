@@ -125,14 +125,48 @@ function shortAddress(address: string): string {
     : address;
 }
 
+// Notify titles follow the user's label table (2 Dec 2026):
+// movements alert, approvals and delegations warn, known-bad warns
+// critically. The label is by kind, not by level alone: a high-level
+// tx alert is an ALERT, a high-level approval is a WARNING.
+//   tx / transfer in-out        ALERT · transfer in · 120 USDC
+//   NFT in/out                  ALERT · NFT #123 in · Collection X
+//   approval (fresh)            WARNING · approval · spender 0x...
+//   approval history (dangerous) WARNING · live approval from history
+//   7702 delegation             WARNING · delegation · delegate 0x...
+//   known-bad (critical)        CRITICAL WARNING · approval to known sweeper
+const ALERT_KINDS = new Set(['tx-alert', 'nft-transfer', 'swap', 'token-risk']);
+
 export function alertToNotifyEvent(alert: Eip7702Alert): NotifyEvent {
   const lines = [alert.reason, `Delegate: ${alert.delegate}`];
   if (alert.eoa) lines.push(`EOA: ${alert.eoa}`);
   if (alert.txHash) lines.push(`Tx: ${alert.txHash}`);
+  let label: string;
+  let detail = alert.detail;
+  if (alert.level === 'critical') {
+    label = 'CRITICAL WARNING';
+    if (alert.kind === 'risky-approval') detail = 'approval to known sweeper';
+    else if (alert.kind === 'risky-transfer') detail = 'tokens to known drainer';
+  } else if (ALERT_KINDS.has(alert.kind)) {
+    label = 'ALERT';
+  } else {
+    label = 'WARNING';
+  }
+  if (!detail) {
+    if (alert.kind === 'risky-approval') {
+      detail = `approval · spender ${shortAddress(alert.delegate)}`;
+    } else if (alert.kind === 'risky-transfer') {
+      detail = 'tokens to known drainer';
+    } else if (alert.kind === 'delegation' || alert.kind === 'mass-delegation') {
+      detail = `delegation · delegate ${shortAddress(alert.delegate)}`;
+    } else {
+      detail = alert.kind;
+    }
+  }
   return {
     kind: 'alert',
     level: alert.level,
-    title: `${alert.level.toUpperCase()} EIP-7702 ${alert.kind}`,
+    title: `${label} · ${detail}`,
     body: lines.join('\n'),
     // One key per delegate: repeat alerts about the same delegate
     // inside the cooldown window send only once.

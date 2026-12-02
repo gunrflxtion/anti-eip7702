@@ -536,7 +536,11 @@ function populateAlertCard(card, alert) {
     'risky-transfer': 'Risky Transfer',
     'batch-phishing': 'Batch Phishing',
     'mass-authorization': 'Mass Authorization',
-    'executor-exposure': 'Executor Exposure'
+    'executor-exposure': 'Executor Exposure',
+    'tx-alert': 'Transfer',
+    'nft-transfer': 'NFT Transfer',
+    'swap': 'Swap',
+    'token-risk': 'Token Risk'
   };
   kindEl.textContent = kindLabels[alert.kind] || alert.kind;
   

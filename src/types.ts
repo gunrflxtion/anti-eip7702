@@ -96,7 +96,11 @@ export interface Eip7702Alert {
    *  `executor:<delegate>:<eoa>` for unguarded-executor exposure (P4),
    *  `approval:<txHash|history>:<wallet>:<token>:<spender>` for a risky
    *  approval on a locked wallet, `risky-transfer:<txHash>:<wallet>`
-   *  for tokens leaving a locked wallet to a known drainer/sweeper. */
+   *  for tokens leaving a locked wallet to a known drainer/sweeper,
+   *  `tx-alert:<txHash>:<wallet>:<direction>` for a token transfer
+   *  in/out of a locked wallet, `nft-transfer:<txHash>:<wallet>:
+   *  <token>:<tokenId>` for an NFT in/out, `swap:<txHash>:<wallet>`
+   *  for an inferred swap, `token-risk:<token>` for a flagged token. */
   id: string;
   level: AlertLevel;
   kind:
@@ -107,7 +111,15 @@ export interface Eip7702Alert {
     | 'mass-authorization'
     | 'executor-exposure'
     | 'risky-approval'
-    | 'risky-transfer';
+    | 'risky-transfer'
+    | 'tx-alert'
+    | 'nft-transfer'
+    | 'swap'
+    | 'token-risk';
+  /** Short human detail for the notify title, for example
+   *  "transfer in · 120 USDC" or "NFT #123 in · Collection X".
+   *  When absent, the notifier builds the title from kind + level. */
+  detail?: string;
   /** The delegating EOA (null for mass-delegation aggregates). */
   eoa: string | null;
   /** The contract the EOA delegated to. */
@@ -120,4 +132,21 @@ export interface Eip7702Alert {
    *  alerts from paths that do not carry one authorization (for
    *  example drain alerts from logs). */
   facts?: AlertFacts;
+}
+
+/** Raw hot-path event: what the watcher emits before enrichment.
+//  The hot path only emits, saves, and sends the basic notify; the
+//  async worker enriches swap/token-risk events and only then sends
+//  a follow-up when the verdict changes or a route is attached. */
+export interface WatchEvent {
+  kind: 'tx-alert' | 'nft-transfer' | 'swap' | 'token-risk' | 'risky-approval' | 'risky-transfer' | 'delegation';
+  level: AlertLevel;
+  /** The locked wallet this event is about. */
+  eoa: string | null;
+  token?: string;
+  counterparty?: string;
+  txHash: string | null;
+  blockNumber: number | null;
+  createdAt: string;
+  detail: string;
 }

@@ -17,11 +17,19 @@ import {
   isKnownExecutor,
 } from './eip7702Alert.js';
 import type { AlertLevel, Eip7702Alert } from './types.js';
+import {
+  parseNftTransferLog,
+  nftTransferToAlert,
+  TRANSFER_SINGLE_TOPIC,
+  TRANSFER_BATCH_TOPIC,
+} from './nftAlert.js';
+import { inferSwapFromTransfers, type TransferLeg } from './swapInfer.js';
+import { createTokenMetaCache, formatTokenAmount } from './enrich.js';
 
 export const APPROVAL_TOPIC =
   '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925';
 export const APPROVAL_FOR_ALL_TOPIC =
-  '0x17307eab39ab6107e8899845ad3d59bd9653f200f7b750d5d105a56ef6c9f5ff';
+  '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31';
 export const TRANSFER_TOPIC =
   '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
@@ -71,9 +79,12 @@ export interface WatchlistFinding {
   createdAt: string;
 }
 
-// Parse WATCH_WALLETS: comma-separated addresses. Invalid entries are
-// skipped (never fatal: one typo must not kill the whole watchlist).
-// Duplicates collapse case-insensitively, checksummed form is kept.
+// Parse WATCH_WALLETS: comma-separated entries, each either a plain
+// address or addr:owner:chatId (see watchEntries.ts). Only the address
+// part is kept here; the owner/chatId routing lives in notifyRouter.
+// Invalid entries are skipped (never fatal: one typo must not kill
+// the whole watchlist). Duplicates collapse case-insensitively,
+// checksummed form is kept.
 export function parseWatchWallets(raw: string | undefined): string[] {
   if (!raw) return [];
   const out: string[] = [];
@@ -81,8 +92,10 @@ export function parseWatchWallets(raw: string | undefined): string[] {
   for (const part of raw.split(',')) {
     const trimmed = part.trim();
     if (!trimmed) continue;
+    // addr:owner:chatId entries: the address is the first colon part.
+    const addr = trimmed.split(':')[0].trim();
     try {
-      const checksummed = getAddress(trimmed);
+      const checksummed = getAddress(addr);
       const key = checksummed.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
@@ -204,6 +217,12 @@ function readLogAmount(log: any): bigint {
   return 0n;
 }
 
+function shortAddress(address: string): string {
+  return address.length > 13
+    ? `${address.slice(0, 6)}...${address.slice(-4)}`
+    : address;
+}
+
 export function findingToAlert(finding: WatchlistFinding): Eip7702Alert {
   return {
     id: `approval:${finding.txHash ?? 'history'}:${finding.wallet.toLowerCase()}:${finding.token.toLowerCase()}:${finding.spender.toLowerCase()}`,
@@ -215,6 +234,46 @@ export function findingToAlert(finding: WatchlistFinding): Eip7702Alert {
     txHash: finding.txHash,
     blockNumber: finding.blockNumber,
     createdAt: finding.createdAt,
+    // Notify title detail: "approval · spender 0x...". The history
+    // scan overrides this with "live approval from history".
+    detail: `approval · spender ${shortAddress(finding.spender)}`,
+  };
+}
+
+/** One tx alert for a token transfer in/out of a locked wallet.
+ *  Movements alert at level high with the ALERT label; the formatted
+ *  amount ("120 USDC") comes from the token-meta cache when it
+ *  resolves, else the raw amount. */
+export async function txTransferToAlert(args: {
+  wallet: string;
+  token: string;
+  from: string;
+  to: string;
+  amount: bigint;
+  txHash: string | null;
+  blockNumber: number;
+  getMeta: (token: string) => Promise<{ decimals: number | null; symbol: string | null; name: string | null } | null>;
+}): Promise<Eip7702Alert> {
+  const direction = args.to.toLowerCase() === args.wallet.toLowerCase() ? 'in' : 'out';
+  const counterparty = direction === 'in' ? args.from : args.to;
+  const meta = await args.getMeta(args.token);
+  const formatted = formatTokenAmount(args.amount, meta, args.token);
+  const detail = `transfer ${direction} · ${formatted}`;
+  return {
+    id: `tx-alert:${args.txHash ?? 'live'}:${args.wallet.toLowerCase()}:${direction}`,
+    level: 'high',
+    kind: 'tx-alert',
+    eoa: args.wallet,
+    delegate: counterparty,
+    reason:
+      `Token transfer ${direction} for your locked wallet ${args.wallet}: ` +
+      `${formatted} of token ${args.token} ` +
+      `${direction === 'in' ? 'from' : 'to'} ${counterparty}. ` +
+      `Tx ${args.txHash ?? 'unknown'}.`,
+    txHash: args.txHash,
+    blockNumber: args.blockNumber,
+    createdAt: new Date().toISOString(),
+    detail,
   };
 }
 
@@ -355,15 +414,36 @@ export async function scanApprovalHistory(
 // Live watcher for locked wallets. Polls new blocks for Approval and
 // Transfer logs where the locked wallet is the owner/sender. A fresh
 // risky approval fires immediately with its revoke instruction; a token
-// transfer out to a known drainer or sweeper fires as CRITICAL.
+// transfer out to a known drainer or sweeper fires as CRITICAL. Every
+// other token transfer in/out fires a tx alert (level high, ALERT
+// label), every NFT transfer in/out fires an nft-transfer alert, and
+// a same-tx out+in pair is handed to onSwapCandidate for async
+// enrichment (the watcher never blocks on enrichment).
 export function createWatchlistWatcher(options: {
   client: PublicClient;
   wallets: string[];
   onAlert?: (a: Eip7702Alert) => void;
   onFinding?: (f: WatchlistFinding) => void;
+  onSwapCandidate?: (swap: import('./swapInfer.js').InferredSwap) => void;
   pollIntervalMs?: number;
+  /** Tx + NFT movement alerts. Default true; TX_ALERTS=false turns
+   *  the movement stream off (risky approvals and risky transfers
+   *  still fire). */
+  txAlerts?: boolean;
+  /** Token metadata source for amount formatting. Defaults to a
+   *  cached readContract lookup on the same client. */
+  metaCache?: { getMeta(token: string): Promise<import('./enrich.js').TokenMeta | null> };
 }): { start(): void; stop(): void } {
-  const { client, wallets, onAlert, onFinding, pollIntervalMs = 12_000 } = options;
+  const {
+    client,
+    wallets,
+    onAlert,
+    onFinding,
+    onSwapCandidate,
+    pollIntervalMs = 12_000,
+    txAlerts = true,
+  } = options;
+  const metaCache = options.metaCache ?? createTokenMetaCache(client);
   const paddedWallets = wallets.map((w) => paddedTopic(w));
   const walletSet = new Set(wallets.map((w) => w.toLowerCase()));
   let lastProcessedBlock: bigint | null = null;
@@ -385,6 +465,8 @@ export function createWatchlistWatcher(options: {
       for (let bn = startBlock; bn <= head; bn++) {
         if (stopped) return;
         if (bn - startBlock >= BigInt(MAX_CATCHUP_BLOCKS)) break;
+        // Transfer legs seen in this block, for same-tx swap inference.
+        const blockLegs: TransferLeg[] = [];
         try {
           const logs = await fetchLogs(client, {
             fromBlock: bn,
@@ -456,28 +538,220 @@ export function createWatchlistWatcher(options: {
                 console.error('[watchlist] onAlert failed:', error);
               }
             } else if (topic0 === TRANSFER_TOPIC) {
-              // Tokens leaving a locked wallet: only the known-bad
-              // recipients fire. Anything else is the user's own move.
+              // Tokens leaving a locked wallet. An ERC-721 Transfer
+              // carries the tokenId in topic[3]; it is an NFT move,
+              // not a swap leg and not an ERC-20 transfer.
               const to = topicToAddress(log.topics?.[2]);
               if (!to) continue;
-              if (!isKnownSweeper(to) && !isDenylistedCaller(to)) continue;
-              const alert: Eip7702Alert = {
-                id: `risky-transfer:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}`,
-                level: 'critical',
-                kind: 'risky-transfer',
-                eoa: owner,
-                delegate: to,
-                reason:
-                  `Tokens left your locked wallet to a known drainer/sweeper (${to}). ` +
-                  `If this was not you, check the transaction and revoke any approval to that address at once: ${revokeLinks(owner).revokeCash}.`,
+              if (log.topics?.[3]) {
+                if (isKnownSweeper(to) || isDenylistedCaller(to)) {
+                  const alert: Eip7702Alert = {
+                    id: `risky-transfer:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}`,
+                    level: 'critical',
+                    kind: 'risky-transfer',
+                    eoa: owner,
+                    delegate: to,
+                    reason:
+                      `Tokens left your locked wallet to a known drainer/sweeper (${to}). ` +
+                      `If this was not you, check the transaction and revoke any approval to that address at once: ${revokeLinks(owner).revokeCash}.`,
+                    txHash: log.transactionHash ?? null,
+                    blockNumber: Number(log.blockNumber ?? bn),
+                    createdAt: new Date().toISOString(),
+                    detail: 'tokens to known drainer',
+                  };
+                  try {
+                    onAlert?.(alert);
+                  } catch (error) {
+                    console.error('[watchlist] onAlert failed:', error);
+                  }
+                  continue;
+                }
+                if (!txAlerts) continue;
+                const nft = parseNftTransferLog(log);
+                if (nft) {
+                  const meta = await metaCache.getMeta(nft.token);
+                  const alert = nftTransferToAlert(
+                    nft,
+                    owner,
+                    meta?.symbol ?? meta?.name ?? undefined,
+                  );
+                  try {
+                    onAlert?.(alert);
+                  } catch (error) {
+                    console.error('[watchlist] onAlert failed:', error);
+                  }
+                }
+                continue;
+              }
+              const amount = readLogAmount(log);
+              blockLegs.push({
+                token,
+                from: owner,
+                to,
+                amount,
+                txHash: log.transactionHash ?? '',
+                blockNumber: Number(log.blockNumber ?? bn),
+              });
+              if (isKnownSweeper(to) || isDenylistedCaller(to)) {
+                const alert: Eip7702Alert = {
+                  id: `risky-transfer:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}`,
+                  level: 'critical',
+                  kind: 'risky-transfer',
+                  eoa: owner,
+                  delegate: to,
+                  reason:
+                    `Tokens left your locked wallet to a known drainer/sweeper (${to}). ` +
+                    `If this was not you, check the transaction and revoke any approval to that address at once: ${revokeLinks(owner).revokeCash}.`,
+                  txHash: log.transactionHash ?? null,
+                  blockNumber: Number(log.blockNumber ?? bn),
+                  createdAt: new Date().toISOString(),
+                  detail: 'tokens to known drainer',
+                };
+                try {
+                  onAlert?.(alert);
+                } catch (error) {
+                  console.error('[watchlist] onAlert failed:', error);
+                }
+                continue;
+              }
+              if (!txAlerts) continue;
+              const txAlert = await txTransferToAlert({
+                wallet: owner,
+                token,
+                from: owner,
+                to,
+                amount,
                 txHash: log.transactionHash ?? null,
                 blockNumber: Number(log.blockNumber ?? bn),
-                createdAt: new Date().toISOString(),
-              };
+                getMeta: metaCache.getMeta,
+              });
               try {
-                onAlert?.(alert);
+                onAlert?.(txAlert);
               } catch (error) {
                 console.error('[watchlist] onAlert failed:', error);
+              }
+            }
+          }
+          // Transfers IN (query B): ERC-20/721 Transfer where the
+          // locked wallet is the recipient (topic2). A self-transfer
+          // (wallet -> wallet) is already covered by the out-query.
+          if (txAlerts || onSwapCandidate) {
+            try {
+              const inLogs = await fetchLogs(client, {
+                fromBlock: bn,
+                toBlock: bn,
+                topics: [[TRANSFER_TOPIC], null, paddedWallets],
+              });
+              for (const log of inLogs) {
+                const topic0 = (log.topics?.[0] ?? '').toLowerCase();
+                if (topic0 !== TRANSFER_TOPIC.toLowerCase()) continue;
+                const token = log.address;
+                const from = topicToAddress(log.topics?.[1]);
+                const to = topicToAddress(log.topics?.[2]);
+                if (!token || !from || !to) continue;
+                if (!walletSet.has(to.toLowerCase())) continue;
+                if (walletSet.has(from.toLowerCase())) continue;
+                if (log.topics?.[3]) {
+                  // ERC-721 Transfer: an NFT move, not a swap leg.
+                  if (!txAlerts) continue;
+                  const nft = parseNftTransferLog(log);
+                  if (nft) {
+                    const meta = await metaCache.getMeta(nft.token);
+                    const alert = nftTransferToAlert(
+                      nft,
+                      to,
+                      meta?.symbol ?? meta?.name ?? undefined,
+                    );
+                    try {
+                      onAlert?.(alert);
+                    } catch (error) {
+                      console.error('[watchlist] onAlert failed:', error);
+                    }
+                  }
+                  continue;
+                }
+                const amount = readLogAmount(log);
+                blockLegs.push({
+                  token,
+                  from,
+                  to,
+                  amount,
+                  txHash: log.transactionHash ?? '',
+                  blockNumber: Number(log.blockNumber ?? bn),
+                });
+                if (!txAlerts) continue;
+                const txAlert = await txTransferToAlert({
+                  wallet: to,
+                  token,
+                  from,
+                  to,
+                  amount,
+                  txHash: log.transactionHash ?? null,
+                  blockNumber: Number(log.blockNumber ?? bn),
+                  getMeta: metaCache.getMeta,
+                });
+                try {
+                  onAlert?.(txAlert);
+                } catch (error) {
+                  console.error('[watchlist] onAlert failed:', error);
+                }
+              }
+            } catch (error) {
+              console.warn('[watchlist] Failed to fetch transfer-in logs for block', bn, error);
+            }
+          }
+          // ERC-1155 transfers (queries C/D): TransferSingle/Batch
+          // where the wallet is the sender (C) or recipient (D).
+          if (txAlerts) {
+            try {
+              const out1155 = await fetchLogs(client, {
+                fromBlock: bn,
+                toBlock: bn,
+                topics: [[TRANSFER_SINGLE_TOPIC, TRANSFER_BATCH_TOPIC], null, paddedWallets],
+              });
+              const in1155 = await fetchLogs(client, {
+                fromBlock: bn,
+                toBlock: bn,
+                topics: [[TRANSFER_SINGLE_TOPIC, TRANSFER_BATCH_TOPIC], null, null, paddedWallets],
+              });
+              for (const log of [...out1155, ...in1155]) {
+                const nft = parseNftTransferLog(log);
+                if (!nft) continue;
+                const me = walletSet.has(nft.from.toLowerCase())
+                  ? nft.from
+                  : walletSet.has(nft.to.toLowerCase())
+                    ? nft.to
+                    : null;
+                if (!me) continue;
+                const meta = await metaCache.getMeta(nft.token);
+                const alert = nftTransferToAlert(
+                  nft,
+                  me,
+                  meta?.symbol ?? meta?.name ?? undefined,
+                );
+                try {
+                  onAlert?.(alert);
+                } catch (error) {
+                  console.error('[watchlist] onAlert failed:', error);
+                }
+              }
+            } catch (error) {
+              console.warn('[watchlist] Failed to fetch ERC-1155 logs for block', bn, error);
+            }
+          }
+          // Swap inference for this block: one tx with a token out
+          // and a different token in for the same wallet. The
+          // candidate goes to the async enricher; the watcher never
+          // blocks on enrichment.
+          if (onSwapCandidate) {
+            for (const wallet of wallets) {
+              const swap = inferSwapFromTransfers(wallet, blockLegs);
+              if (swap) {
+                try {
+                  onSwapCandidate(swap);
+                } catch (error) {
+                  console.error('[watchlist] onSwapCandidate failed:', error);
+                }
               }
             }
           }

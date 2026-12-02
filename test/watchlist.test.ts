@@ -42,6 +42,28 @@ function createMockClient(overrides: Partial<{
   } as unknown as PublicClient;
 }
 
+describe('event topic constants', () => {
+  test('topics equal the known keccak256 event signatures', () => {
+    // Hardcoded literals on purpose: the mocks below build logs from
+    // these same constants, so a typo here passes every other test
+    // while the live scan stays blind. Found live 2 Dec 2026: the
+    // ApprovalForAll tail was wrong, so no ApprovalForAll event ever
+    // matched and the history scan only ever saw ERC-20 approvals.
+    assert.strictEqual(
+      APPROVAL_TOPIC,
+      '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925',
+    );
+    assert.strictEqual(
+      APPROVAL_FOR_ALL_TOPIC,
+      '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31',
+    );
+    assert.strictEqual(
+      TRANSFER_TOPIC,
+      '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+    );
+  });
+});
+
 describe('parseWatchWallets', () => {
   test('parses comma-separated checksummed addresses', () => {
     const out = parseWatchWallets(`${WALLET.toLowerCase()}, 0x2222222222222222222222222222222222222222`);
@@ -329,5 +351,137 @@ describe('createWatchlistWatcher (live)', () => {
     assert.strictEqual(alerts[0].kind, 'risky-transfer');
     assert.strictEqual(alerts[0].level, 'critical');
     assert.strictEqual(alerts[0].delegate, getAddress(SWEEPER));
+  });
+});
+
+describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
+  // Topic-aware mock: returns the log only for queries whose topic0
+  // list includes the log's topic0 (the real RPC filters by topic).
+  function topicAwareClient(targetBlock: bigint, log: any): any {
+    let tickCount = 0;
+    return createMockClient({
+      getBlockNumber: async () => {
+        tickCount++;
+        return tickCount === 1 ? 1000n : targetBlock;
+      },
+      request: async ({ params }: any) => {
+        if (BigInt(params[0].fromBlock) !== targetBlock) return [];
+        const topic0 = params[0].topics?.[0];
+        const wanted = Array.isArray(topic0) ? topic0 : [topic0];
+        return wanted.includes(log.topics[0]) ? [log] : [];
+      },
+    });
+  }
+
+  test('token transfer IN fires one high tx-alert', async () => {
+    const targetBlock = 1001n;
+    const log = {
+      address: TOKEN,
+      topics: [TRANSFER_TOPIC, padded(UNKNOWN_SPENDER), padded(WALLET)],
+      data: `0x${(120_000000n).toString(16).padStart(64, '0')}`,
+      blockNumber: targetBlock,
+      transactionHash: `0x${'66'.repeat(32)}`,
+    };
+    const alerts: Eip7702Alert[] = [];
+    const watcher = createWatchlistWatcher({
+      client: topicAwareClient(targetBlock, log),
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onAlert: (a) => alerts.push(a),
+    });
+    watcher.start();
+    const deadline = Date.now() + 5000;
+    while (alerts.length < 1 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    watcher.stop();
+    assert.strictEqual(alerts.length, 1);
+    assert.strictEqual(alerts[0].kind, 'tx-alert');
+    assert.strictEqual(alerts[0].level, 'high');
+    assert.ok(alerts[0].detail?.startsWith('transfer in ·'));
+  });
+
+  test('ERC-721 transfer out fires one nft-transfer alert', async () => {
+    const targetBlock = 1001n;
+    const log = {
+      address: TOKEN,
+      topics: [
+        TRANSFER_TOPIC,
+        padded(WALLET),
+        padded(UNKNOWN_SPENDER),
+        padded('0x000000000000000000000000000000000000007b'),
+      ],
+      data: '0x',
+      blockNumber: targetBlock,
+      transactionHash: `0x${'77'.repeat(32)}`,
+    };
+    const alerts: Eip7702Alert[] = [];
+    const watcher = createWatchlistWatcher({
+      client: topicAwareClient(targetBlock, log),
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onAlert: (a) => alerts.push(a),
+    });
+    watcher.start();
+    const deadline = Date.now() + 5000;
+    while (alerts.length < 1 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    watcher.stop();
+    assert.strictEqual(alerts.length, 1);
+    assert.strictEqual(alerts[0].kind, 'nft-transfer');
+    assert.strictEqual(alerts[0].level, 'high');
+    assert.ok(alerts[0].detail?.startsWith('NFT #123 out ·'));
+  });
+
+  test('same-tx out + in pair reaches onSwapCandidate', async () => {
+    const targetBlock = 1001n;
+    const tokenB = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2';
+    const outLog = {
+      address: TOKEN,
+      topics: [TRANSFER_TOPIC, padded(WALLET), padded(UNKNOWN_SPENDER)],
+      data: `0x${(120_000000n).toString(16).padStart(64, '0')}`,
+      blockNumber: targetBlock,
+      transactionHash: `0x${'88'.repeat(32)}`,
+    };
+    const inLog = {
+      address: tokenB,
+      topics: [TRANSFER_TOPIC, padded(UNKNOWN_SPENDER), padded(WALLET)],
+      data: `0x${(1n).toString(16).padStart(64, '0')}`,
+      blockNumber: targetBlock,
+      transactionHash: `0x${'88'.repeat(32)}`,
+    };
+    let tickCount = 0;
+    const client = createMockClient({
+      getBlockNumber: async () => {
+        tickCount++;
+        return tickCount === 1 ? 1000n : targetBlock;
+      },
+      request: async ({ params }: any) => {
+        if (BigInt(params[0].fromBlock) !== targetBlock) return [];
+        // Out-query (topic1 = wallet) returns the out-log; in-query
+        // (topic2 = wallet) returns the in-log.
+        const topics = params[0].topics as any[];
+        if (topics[1] && topics[1].includes(padded(WALLET))) return [outLog];
+        if (topics[2] && topics[2].includes(padded(WALLET))) return [inLog];
+        return [];
+      },
+    });
+    const swaps: any[] = [];
+    const watcher = createWatchlistWatcher({
+      client,
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onSwapCandidate: (s) => swaps.push(s),
+    });
+    watcher.start();
+    const deadline = Date.now() + 5000;
+    while (swaps.length < 1 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    watcher.stop();
+    assert.strictEqual(swaps.length, 1);
+    assert.strictEqual(swaps[0].tokenOut, TOKEN);
+    assert.strictEqual(swaps[0].tokenIn, tokenB);
   });
 });
