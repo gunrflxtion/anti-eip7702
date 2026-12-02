@@ -57,3 +57,33 @@ describe('chain registry', () => {
     assert.strictEqual(applyRpcOverride(base).rpc, base.rpc);
   });
 });
+
+describe('chain explorers (dashboard links, 2 Dec 2026)', () => {
+  test('every chain has an https explorer URL with no trailing slash', () => {
+    assert.strictEqual(CHAINS.length, 22);
+    for (const c of CHAINS) {
+      assert.ok(
+        c.explorer.startsWith('https://'),
+        `${c.slug} explorer must be https: ${c.explorer}`,
+      );
+      assert.ok(
+        !c.explorer.endsWith('/'),
+        `${c.slug} explorer must not end with a slash: ${c.explorer}`,
+      );
+    }
+  });
+
+  test('the four chains with live delegations point at the right explorers', () => {
+    assert.strictEqual(chainBySlug('base')!.explorer, 'https://basescan.org');
+    assert.strictEqual(chainBySlug('bnb')!.explorer, 'https://bscscan.com');
+    assert.strictEqual(chainBySlug('ink')!.explorer, 'https://explorer.inkonchain.com');
+    assert.strictEqual(
+      chainBySlug('robinhood')!.explorer,
+      'https://robinhoodchain.blockscout.com',
+    );
+    assert.strictEqual(
+      chainBySlug('elysium')!.explorer,
+      'https://elysium.kinetiq.xyz/explorer',
+    );
+  });
+});

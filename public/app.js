@@ -78,6 +78,31 @@ let mode = 'engine'; // default: engine only, no agent requests at all
 let agents = new Map(); // address (lowercase) -> agent object
 let agentDecisions = new Map(); // decision key -> decision object
 let alerts = new Map(); // id -> alert object
+
+// Chain explorers: loaded once from /api/chains (the server's chain
+// registry is the single source of truth). Every alert card links
+// the wallet, the delegate and the tx hash to the right explorer, so
+// a user can track from the dashboard instead of copying an address.
+// Old mainnet-only alerts carry no chain field and fall back to
+// Etherscan.
+let chainExplorers = new Map(); // slug -> { name, explorer }
+async function loadChains() {
+  try {
+    const res = await fetch(`${API_BASE}/chains`);
+    if (!res.ok) return;
+    const data = await res.json();
+    for (const c of data.chains ?? []) {
+      chainExplorers.set(c.slug, { name: c.name, explorer: c.explorer });
+    }
+  } catch (err) {
+    console.error('Failed to load chains:', err);
+  }
+}
+
+function explorerFor(alert) {
+  const entry = alert.chain ? chainExplorers.get(alert.chain) : undefined;
+  return entry ?? { name: 'Ethereum', explorer: 'https://etherscan.io' };
+}
 let isPolling = false;
 
 // Initialize
@@ -88,6 +113,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // The watchlist loads first: the alerts feed only shows alerts for a
   // locked wallet, so its address set must exist before alerts load.
   await loadWatchlist();
+  // The chain directory loads before the alerts: every card needs the
+  // right explorer for its chain before it renders its links.
+  await loadChains();
   loadInitialAlerts();
   connectSSE();
   setupDelegationForm();
@@ -422,7 +450,7 @@ function showDelegationResult(data) {
       </div>
       <div class="result-row">
         <dt>Delegate Contract</dt>
-        <dd><code class="copyable" data-full="${escapeHtml(delegate)}">${escapeHtml(formatAddress(delegate))}</code></dd>
+        <dd><a class="explorer-link" href="https://etherscan.io/address/${escapeHtml(delegate)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(delegate)}"><code>${escapeHtml(formatAddress(delegate))}</code></a></dd>
       </div>
       <div class="result-row">
         <dt>Alert Level</dt>
@@ -561,31 +589,51 @@ function populateAlertCard(card, alert) {
   timeEl.textContent = formatTime(alert.createdAt);
   timeEl.dateTime = alert.createdAt;
   
+  // Explorer links: every address on the card is a link to the
+  // chain explorer, so the user can track from the dashboard. The
+  // tx hash used to link to Etherscan for every chain (wrong outside
+  // mainnet) and the row rendered empty whenever an alert had no tx
+  // hash. Delegation alerts never have one: they are detected from
+  // the wallet's on-chain code, not from watching a transaction, so
+  // the row now links the wallet's transaction list instead.
+  const { name: chainName, explorer } = explorerFor(alert);
+  const addressLink = (address) =>
+    `<a class="explorer-link" href="${escapeHtml(explorer)}/address/${escapeHtml(address)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(address)}"><code>${escapeHtml(formatAddress(address))}</code></a>`;
+
   // EOA
   const eoaEl = card.querySelector('.alert-eoa');
   if (alert.eoa) {
-    eoaEl.innerHTML = `<code class="copyable" data-full="${escapeHtml(alert.eoa)}">${escapeHtml(formatAddress(alert.eoa))}</code>`;
+    eoaEl.innerHTML = addressLink(alert.eoa);
     eoaEl.dataset.full = alert.eoa;
   } else {
     eoaEl.textContent = 'N/A (aggregate)';
   }
-  
+
   // Delegate
   const delegateEl = card.querySelector('.alert-delegate');
-  delegateEl.innerHTML = `<code class="copyable" data-full="${escapeHtml(alert.delegate)}">${escapeHtml(formatAddress(alert.delegate))}</code>`;
+  delegateEl.innerHTML = addressLink(alert.delegate);
   delegateEl.dataset.full = alert.delegate;
-  
+
   // Reason
   const reasonEl = card.querySelector('.alert-reason');
   reasonEl.textContent = alert.reason;
-  
-  // Tx hash (if present)
+
+  // Tx hash, or a track link when the alert has none
   const txRow = card.querySelector('.tx-hash');
-  const txLink = card.querySelector('.etherscan-link');
+  const txLabel = txRow.querySelector('dt');
+  const txLink = card.querySelector('.alert-tx-hash .explorer-link');
   if (alert.txHash) {
     txRow.hidden = false;
-    txLink.href = `https://etherscan.io/tx/${alert.txHash}`;
+    txLabel.textContent = 'Tx Hash';
+    txLink.href = `${explorer}/tx/${alert.txHash}`;
     txLink.textContent = formatAddress(alert.txHash);
+    txLink.title = alert.txHash;
+  } else if (alert.eoa) {
+    txRow.hidden = false;
+    txLabel.textContent = 'Track';
+    txLink.href = `${explorer}/address/${escapeHtml(alert.eoa)}`;
+    txLink.textContent = `Wallet transactions on ${chainName}`;
+    txLink.title = `All transactions for ${escapeHtml(alert.eoa)} on ${chainName} (no single transaction was observed: this delegation was detected from the wallet's on-chain code)`;
   } else {
     txRow.hidden = true;
   }

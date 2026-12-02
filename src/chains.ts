@@ -20,6 +20,13 @@ export interface ChainConfig {
   rpc: string;
   /** RPC for eth_getLogs (drpc on every chain). */
   logsRpc: string;
+  /** Block explorer base URL (no trailing slash): every alert card
+   *  links the wallet, the delegate and the tx hash here, so a user
+   *  can track from the dashboard instead of copying an address.
+   *  Verified 2 Dec 2026 (live check for 15, docs for Robinhood
+   *  Chain and Elysium). The Etherscan-family homepages 403 a bare
+   *  curl (bot check); their /address/ and /tx/ paths work. */
+  explorer: string;
   /** viem chain object (read-only calls only; native currency is
    *  a display label here, never used to format a value). */
   chain: Chain;
@@ -31,6 +38,7 @@ function entry(
   name: string,
   rpc: string,
   logsRpc: string,
+  explorer: string,
 ): ChainConfig {
   return {
     chainId,
@@ -38,6 +46,7 @@ function entry(
     name,
     rpc,
     logsRpc,
+    explorer,
     chain: defineChain({
       id: chainId,
       name,
@@ -48,28 +57,28 @@ function entry(
 }
 
 export const CHAINS: ChainConfig[] = [
-  entry(1, 'ethereum', 'Ethereum', 'https://ethereum.publicnode.com', 'https://eth.drpc.org'),
-  entry(10, 'optimism', 'Optimism', 'https://optimism.publicnode.com', 'https://optimism.drpc.org'),
-  entry(56, 'bnb', 'BNB Smart Chain', 'https://bsc-dataseed.binance.org', 'https://bsc.drpc.org'),
-  entry(130, 'unichain', 'Unichain', 'https://unichain.publicnode.com', 'https://unichain.drpc.org'),
-  entry(137, 'polygon', 'Polygon', 'https://polygon-bor.publicnode.com', 'https://polygon.drpc.org'),
-  entry(143, 'monad', 'Monad', 'https://monad.drpc.org', 'https://monad.drpc.org'),
-  entry(196, 'xlayer', 'X Layer', 'https://xlayer.drpc.org', 'https://xlayer.drpc.org'),
-  entry(324, 'zksync', 'ZKsync', 'https://zksync.drpc.org', 'https://zksync.drpc.org'),
-  entry(480, 'worldchain', 'World Chain', 'https://worldchain.drpc.org', 'https://worldchain.drpc.org'),
-  entry(1868, 'soneium', 'Soneium', 'https://soneium.publicnode.com', 'https://soneium.drpc.org'),
-  entry(4217, 'tempo', 'Tempo', 'https://tempo.drpc.org', 'https://tempo.drpc.org'),
-  entry(4326, 'megaeth', 'MegaETH', 'https://megaeth.drpc.org', 'https://megaeth.drpc.org'),
-  entry(4663, 'robinhood', 'Robinhood Chain', 'https://robinhood.drpc.org', 'https://robinhood.drpc.org'),
-  entry(5042, 'arc', 'Arc', 'https://arc.drpc.org', 'https://arc.drpc.org'),
-  entry(8453, 'base', 'Base', 'https://base.publicnode.com', 'https://base.drpc.org'),
-  entry(42161, 'arbitrum', 'Arbitrum', 'https://arbitrum.publicnode.com', 'https://arbitrum.drpc.org'),
-  entry(42220, 'celo', 'Celo', 'https://celo.publicnode.com', 'https://celo.drpc.org'),
-  entry(43114, 'avalanche', 'Avalanche', 'https://avalanche-c-chain.publicnode.com', 'https://avalanche.drpc.org'),
-  entry(57073, 'ink', 'Ink', 'https://ink.drpc.org', 'https://ink.drpc.org'),
-  entry(59144, 'linea', 'Linea', 'https://linea.publicnode.com', 'https://linea.drpc.org'),
-  entry(99901, 'elysium', 'Elysium', 'https://elysium.drpc.org', 'https://elysium.drpc.org'),
-  entry(7777777, 'zora', 'Zora', 'https://zora.drpc.org', 'https://zora.drpc.org'),
+  entry(1, 'ethereum', 'Ethereum', 'https://ethereum.publicnode.com', 'https://eth.drpc.org', 'https://etherscan.io'),
+  entry(10, 'optimism', 'Optimism', 'https://optimism.publicnode.com', 'https://optimism.drpc.org', 'https://optimistic.etherscan.io'),
+  entry(56, 'bnb', 'BNB Smart Chain', 'https://bsc-dataseed.binance.org', 'https://bsc.drpc.org', 'https://bscscan.com'),
+  entry(130, 'unichain', 'Unichain', 'https://unichain.publicnode.com', 'https://unichain.drpc.org', 'https://uniscan.xyz'),
+  entry(137, 'polygon', 'Polygon', 'https://polygon-bor.publicnode.com', 'https://polygon.drpc.org', 'https://polygonscan.com'),
+  entry(143, 'monad', 'Monad', 'https://monad.drpc.org', 'https://monad.drpc.org', 'https://monadscan.com'),
+  entry(196, 'xlayer', 'X Layer', 'https://xlayer.drpc.org', 'https://xlayer.drpc.org', 'https://www.okx.com/web3/explorer/xlayer'),
+  entry(324, 'zksync', 'ZKsync', 'https://zksync.drpc.org', 'https://zksync.drpc.org', 'https://explorer.zksync.io'),
+  entry(480, 'worldchain', 'World Chain', 'https://worldchain.drpc.org', 'https://worldchain.drpc.org', 'https://worldscan.org'),
+  entry(1868, 'soneium', 'Soneium', 'https://soneium.publicnode.com', 'https://soneium.drpc.org', 'https://soneium.blockscout.com'),
+  entry(4217, 'tempo', 'Tempo', 'https://tempo.drpc.org', 'https://tempo.drpc.org', 'https://explore.tempo.xyz'),
+  entry(4326, 'megaeth', 'MegaETH', 'https://megaeth.drpc.org', 'https://megaeth.drpc.org', 'https://megaeth.blockscout.com'),
+  entry(4663, 'robinhood', 'Robinhood Chain', 'https://robinhood.drpc.org', 'https://robinhood.drpc.org', 'https://robinhoodchain.blockscout.com'),
+  entry(5042, 'arc', 'Arc', 'https://arc.drpc.org', 'https://arc.drpc.org', 'https://arc.etherscan.io'),
+  entry(8453, 'base', 'Base', 'https://base.publicnode.com', 'https://base.drpc.org', 'https://basescan.org'),
+  entry(42161, 'arbitrum', 'Arbitrum', 'https://arbitrum.publicnode.com', 'https://arbitrum.drpc.org', 'https://arbiscan.io'),
+  entry(42220, 'celo', 'Celo', 'https://celo.publicnode.com', 'https://celo.drpc.org', 'https://celoscan.io'),
+  entry(43114, 'avalanche', 'Avalanche', 'https://avalanche-c-chain.publicnode.com', 'https://avalanche.drpc.org', 'https://snowtrace.io'),
+  entry(57073, 'ink', 'Ink', 'https://ink.drpc.org', 'https://ink.drpc.org', 'https://explorer.inkonchain.com'),
+  entry(59144, 'linea', 'Linea', 'https://linea.publicnode.com', 'https://linea.drpc.org', 'https://lineascan.build'),
+  entry(99901, 'elysium', 'Elysium', 'https://elysium.drpc.org', 'https://elysium.drpc.org', 'https://elysium.kinetiq.xyz/explorer'),
+  entry(7777777, 'zora', 'Zora', 'https://zora.drpc.org', 'https://zora.drpc.org', 'https://explorer.zora.energy'),
 ];
 
 export function chainBySlug(slug: string): ChainConfig | undefined {

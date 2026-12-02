@@ -920,6 +920,13 @@ h2 {
   align-items: start;
 }
 
+/* The grid display above beats the browser's built-in [hidden]
+ * rule, so without this the Tx Hash row renders visible and empty
+ * whenever an alert has no tx hash (delegation alerts never do). */
+.alert-row[hidden] {
+  display: none;
+}
+
 .alert-row:last-child { margin-bottom: 0; }
 
 .alert-row dt {
@@ -949,15 +956,27 @@ h2 {
   border-color: var(--border-light);
 }
 
-.alert-row.tx-hash dd a.etherscan-link {
+.alert-row dd a.explorer-link {
   color: var(--accent);
   text-decoration: none;
   transition: color var(--transition);
 }
 
-.alert-row.tx-hash dd a.etherscan-link:hover {
+.alert-row dd a.explorer-link:hover {
   color: var(--accent-hover);
   text-decoration: underline;
+}
+
+.alert-row dd a.explorer-link code {
+  background: var(--bg);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+}
+
+.alert-row dd a.explorer-link:hover code {
+  background: var(--border);
+  border-color: var(--border-light);
 }
 
 /* Agents Section */

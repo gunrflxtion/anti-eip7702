@@ -16,6 +16,7 @@ import { scoreAudit } from './scorer.js';
 import type { Audit, Eip7702Alert } from './types.js';
 import { checkDelegation, decideCheckDelegationLevel } from './eip7702Alert.js';
 import { redactUrls } from './redact.js';
+import { CHAINS } from './chains.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -366,6 +367,21 @@ async function handleListWatchlist(req: IncomingMessage, res: ServerResponse): P
     wallets: state.wallets,
     findings: state.findings,
     updatedAt: state.updatedAt,
+  });
+  logRequest(req, 200);
+}
+
+// Chain directory for the dashboard: slug, name and block explorer
+// per chain, so every alert card links the wallet, the delegate and
+// the tx hash to the right explorer instead of hardcoding Etherscan.
+async function handleListChains(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  sendJson(res, 200, {
+    chains: CHAINS.map((c) => ({
+      slug: c.slug,
+      name: c.name,
+      chainId: c.chainId,
+      explorer: c.explorer,
+    })),
   });
   logRequest(req, 200);
 }
@@ -860,6 +876,11 @@ async function handleRequestInner(req: IncomingMessage, res: ServerResponse): Pr
 
   if (url === '/api/watchlist' && req.method === 'GET') {
     await handleListWatchlist(req, res);
+    return;
+  }
+
+  if (url === '/api/chains' && req.method === 'GET') {
+    await handleListChains(req, res);
     return;
   }
 

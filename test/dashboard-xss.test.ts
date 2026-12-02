@@ -49,11 +49,17 @@ describe('escapeHtml', () => {
     const source = await fs.readFile(APP_JS, 'utf8');
     // Every value that used to flow into innerHTML raw must now go
     // through escapeHtml. These are the exact sites of the XSS fix.
+    // NOTE 2 Dec 2026: the alert EOA and delegate now reach innerHTML
+    // through the addressLink() helper in app.js, which escapes its
+    // parameter (escapeHtml(address)) in both the href and the text.
+    // The test asserts the helper escapes AND that both call sites
+    // go through it, instead of the old inline escapeHtml(alert.*).
     for (const site of [
       'escapeHtml(reason)',
       'escapeHtml(delegate)',
-      'escapeHtml(alert.eoa)',
-      'escapeHtml(alert.delegate)',
+      'escapeHtml(address)',
+      'addressLink(alert.eoa)',
+      'addressLink(alert.delegate)',
       'escapeHtml(agent.address)',
       'escapeHtml(decision.agentAddress)',
       'escapeHtml(decision.address)',
