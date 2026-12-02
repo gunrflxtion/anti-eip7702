@@ -59,6 +59,12 @@ const PORT = Number(process.env.PORT ?? 3000);
 // own locked wallets, not random new pools. Set ENABLE_POOL_SCANNER=true
 // only for a demo of the old chain-wide audit feed.
 const ENABLE_POOL_SCANNER = process.env.ENABLE_POOL_SCANNER === 'true';
+// Chain-wide delegation watcher: OFF by default. The product watches
+// the user's own locked wallets, not everyone's delegations. Each
+// chain's watchlist watcher auto-detects delegation for the locked
+// wallets themselves; set ENABLE_DELEGATION_WATCHER=true only to turn
+// the public mass-delegation / batch-phishing scan back on.
+const ENABLE_DELEGATION_WATCHER = process.env.ENABLE_DELEGATION_WATCHER === 'true';
 // Tx + NFT movement alerts: on by default, TX_ALERTS=false turns the
 // movement stream off (risky approvals and risky transfers still fire).
 const TX_ALERTS = process.env.TX_ALERTS !== 'false';
@@ -167,10 +173,14 @@ async function main(): Promise<void> {
     console.log('[scanner] pool scanner off (ENABLE_POOL_SCANNER=false): watching locked wallets only');
   }
 
-  // EIP-7702 delegation watcher: flags type-4 authorizations, mass
-  // delegations, batch phishing, mass authorizations, unguarded executors
-  // and known-sweeper traps as they appear on chain. Read-only, same
-  // client as the pool listener; alerts are saved via the JSON store.
+  // EIP-7702 delegation watcher (PUBLIC chain-wide scan): flags
+  // type-4 authorizations, mass delegations, batch phishing, mass
+  // authorizations, unguarded executors and known-sweeper traps as
+  // they appear on chain. OFF by default: the product auto-detects
+  // delegation for the user's own locked wallets instead (each
+  // chain's watchlist watcher), which is quieter and exactly what
+  // the user asked for. The on-demand /api/check-delegation endpoint
+  // still works when this is off.
   const delegationWatcher = createDelegationWatcher({
     client,
     onAlert: (alert) => {
@@ -196,7 +206,11 @@ async function main(): Promise<void> {
       }
     },
   });
-  delegationWatcher.start();
+  if (ENABLE_DELEGATION_WATCHER) {
+    delegationWatcher.start();
+  } else {
+    console.log('[eip7702] chain-wide delegation watcher off (locked wallets only): set ENABLE_DELEGATION_WATCHER=true to turn the public scan back on');
+  }
 
   // Locked-wallet watchlist (the product's core), on EVERY Uniswap
   // chain: the user locks their own wallet addresses in
@@ -329,6 +343,12 @@ async function main(): Promise<void> {
       },
       onAlert: (alert) => {
         console.log(`[watchlist] [${chainCfg.slug}] [${alert.level}] ${alert.kind} eoa=${alert.eoa ?? '-'} delegate=${alert.delegate} ${alert.reason.slice(0, 120)}`);
+        // Persist: the dashboard feed reads /api/alerts (the store),
+        // so without this the alert is only a console line and a
+        // transient SSE push. Dedupe by id keeps re-fires (e.g. a
+        // delegation that is still there after a restart) from
+        // duplicating; the store caps at 200.
+        void saveEip7702Alert(alert);
         broadcastAlert(alert);
         void notifyRouted(alert);
       },

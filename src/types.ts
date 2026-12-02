@@ -102,8 +102,10 @@ export interface Eip7702Alert {
    *  token transfer in/out of a locked wallet,
    *  `nft-transfer:<chain>:<txHash>:<wallet>:<token>:<tokenId>` for
    *  an NFT in/out, `swap:<chain>:<txHash>:<wallet>` for an inferred
-   *  swap, `token-risk:<token>` for a flagged token. The chain is
-   *  part of the id: the same tx hash can exist on two chains. */
+   *  swap, `token-risk:<token>` for a flagged token,
+   *  `delegation:<chain>:<wallet>:<delegate>` for a locked wallet
+   *  that is EIP-7702 delegated. The chain is part of the id: the
+   *  same tx hash can exist on two chains. */
   id: string;
   /** Chain slug, for example "base". Absent for the old mainnet-only
    *  delegation alerts, which never carried one. */

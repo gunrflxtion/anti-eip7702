@@ -15,6 +15,8 @@ import {
   isKnownSweeper,
   isDenylistedCaller,
   isKnownExecutor,
+  checkDelegation,
+  decideCheckDelegationLevel,
 } from './eip7702Alert.js';
 import type { AlertLevel, Eip7702Alert } from './types.js';
 import {
@@ -448,6 +450,12 @@ export function createWatchlistWatcher(options: {
    *  the movement stream off (risky approvals and risky transfers
    *  still fire). */
   txAlerts?: boolean;
+  /** Locked-wallet delegation auto-detect: on each check, read the
+   *  locked wallet's code and alert when it is delegated to a
+   *  non-allowlisted contract. Default true. This is the ONLY
+   *  delegation auto-detect: the public chain-wide delegation
+   *  scanner is off by default (ENABLE_DELEGATION_WATCHER). */
+  checkDelegation?: boolean;
   /** Token metadata source for amount formatting. Defaults to a
    *  cached readContract lookup on the same client. */
   metaCache?: { getMeta(token: string): Promise<import('./enrich.js').TokenMeta | null> };
@@ -468,12 +476,80 @@ export function createWatchlistWatcher(options: {
   let lastProcessedBlock: bigint | null = null;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let tickCount = 0;
+  // Last known delegate per locked wallet (lowercase wallet ->
+  // lowercase delegate). An alert fires only when the delegate
+  // CHANGES, so a still-delegated wallet does not re-notify every
+  // minute. Absent means not delegated (or never checked).
+  const lastDelegateByWallet = new Map<string, string>();
 
   const MAX_CATCHUP_BLOCKS = 100;
+
+  // Delegation auto-detect for the locked wallets ONLY. Reads each
+  // wallet's code (0xef0100 prefix means EIP-7702 delegated) and
+  // alerts when the delegate is not allowlisted. A read failure is
+  // unknown, never "not delegated": the state is left untouched and
+  // no alert fires. An allowlisted delegate (Coinbase, MetaMask,
+  // Uniswap Calibur, Kernel) is recorded but never alerts.
+  async function checkWalletDelegations(headBlock: bigint): Promise<void> {
+    for (const wallet of wallets) {
+      let result: Awaited<ReturnType<typeof checkDelegation>>;
+      try {
+        result = await checkDelegation(client, wallet as `0x${string}`);
+      } catch {
+        continue;
+      }
+      if (result.delegated === null) continue;
+      const key = wallet.toLowerCase();
+      if (result.delegated && result.delegate) {
+        const delegate = result.delegate.toLowerCase();
+        if (lastDelegateByWallet.get(key) === delegate) continue;
+        lastDelegateByWallet.set(key, delegate);
+        const { level, reason } = decideCheckDelegationLevel({
+          delegate: result.delegate,
+          hasMassDelegationAlert: false,
+        });
+        if (level === 'low') {
+          console.log(`[watchlist] [${chain.slug}] wallet ${wallet} delegated to allowlisted ${result.delegate}, no alert`);
+          continue;
+        }
+        const alert: Eip7702Alert = {
+          id: `delegation:${chain.slug}:${key}:${delegate}`,
+          chain: chain.slug,
+          chainId: chain.chainId,
+          level,
+          kind: 'delegation',
+          eoa: wallet,
+          delegate: result.delegate,
+          reason:
+            `${reason} To remove this delegation, send a type-4 transaction from this wallet with an authorization for the zero address (0x0000000000000000000000000000000000000000).`,
+          txHash: null,
+          blockNumber: Number(headBlock),
+          createdAt: new Date().toISOString(),
+          detail: `delegation · delegate ${shortAddress(result.delegate)}`,
+        };
+        try {
+          onAlert?.(alert);
+        } catch (error) {
+          console.error('[watchlist] onAlert failed:', error);
+        }
+      } else if (lastDelegateByWallet.has(key)) {
+        console.log(`[watchlist] [${chain.slug}] wallet ${wallet} is no longer delegated (was ${lastDelegateByWallet.get(key)})`);
+        lastDelegateByWallet.delete(key);
+      }
+    }
+  }
 
   async function tick(): Promise<void> {
     try {
       const head = await client.getBlockNumber({ cacheTime: 0 });
+      tickCount++;
+      // First tick (startup, so an already-delegated wallet is
+      // caught at once) and every 5th tick after that (60s). One
+      // eth_getCode per locked wallet per check.
+      if (options.checkDelegation !== false && (tickCount === 1 || tickCount % 5 === 0)) {
+        await checkWalletDelegations(head);
+      }
       if (lastProcessedBlock === null) {
         lastProcessedBlock = head;
         return;

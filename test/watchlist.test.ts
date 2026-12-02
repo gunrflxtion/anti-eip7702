@@ -37,11 +37,13 @@ function createMockClient(overrides: Partial<{
   getBlockNumber: () => Promise<bigint>;
   request: (args: any) => Promise<any>;
   readContract: (args: any) => Promise<any>;
+  getBytecode: (args: any) => Promise<any>;
 }> = {}): PublicClient {
   return {
     getBlockNumber: overrides.getBlockNumber ?? (async () => 1000n),
     request: overrides.request ?? (async () => []),
     readContract: overrides.readContract ?? (async () => 0n),
+    getBytecode: overrides.getBytecode ?? (async () => '0x'),
   } as unknown as PublicClient;
 }
 
@@ -549,3 +551,111 @@ describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
     assert.strictEqual(alerts[1].kind, 'tx-alert');
     assert.notStrictEqual(alerts[0].id, alerts[1].id);
   });
+
+describe('locked-wallet delegation auto-detect', () => {
+  const DELEGATED_CODE = `0xef0100${UNKNOWN_SPENDER.slice(2)}`;
+  const ALLOWLIST_CODE = `0xef0100${BASE_EIP7702_PROXY.slice(2)}`;
+
+  test('wallet delegated to an unknown delegate fires one delegation alert', async () => {
+    const client = createMockClient({ getBytecode: async () => DELEGATED_CODE });
+    const alerts: Eip7702Alert[] = [];
+    const watcher = createWatchlistWatcher({
+      chain: ETH,
+      client,
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onAlert: (a) => alerts.push(a),
+    });
+    watcher.start();
+    const deadline = Date.now() + 5000;
+    while (alerts.length < 1 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    watcher.stop();
+    assert.strictEqual(alerts.length, 1);
+    assert.strictEqual(alerts[0].kind, 'delegation');
+    assert.strictEqual(alerts[0].level, 'high');
+    assert.ok(alerts[0].id.startsWith('delegation:ethereum:'));
+    assert.strictEqual(alerts[0].chain, 'ethereum');
+    assert.ok(alerts[0].detail?.startsWith('delegation · delegate 0x'));
+    assert.strictEqual(alerts[0].eoa, WALLET);
+  });
+
+  test('same delegation does not re-notify on later ticks', async () => {
+    const client = createMockClient({ getBytecode: async () => DELEGATED_CODE });
+    const alerts: Eip7702Alert[] = [];
+    const watcher = createWatchlistWatcher({
+      chain: ETH,
+      client,
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onAlert: (a) => alerts.push(a),
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 300));
+    watcher.stop();
+    assert.strictEqual(alerts.length, 1);
+  });
+
+  test('delegation to an allowlisted delegate fires nothing', async () => {
+    const client = createMockClient({ getBytecode: async () => ALLOWLIST_CODE });
+    const alerts: Eip7702Alert[] = [];
+    const watcher = createWatchlistWatcher({
+      chain: ETH,
+      client,
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onAlert: (a) => alerts.push(a),
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 200));
+    watcher.stop();
+    assert.strictEqual(alerts.length, 0);
+  });
+
+  test('delegate change fires a second alert', async () => {
+    let code = DELEGATED_CODE;
+    const client = createMockClient({ getBytecode: async () => code });
+    const alerts: Eip7702Alert[] = [];
+    const watcher = createWatchlistWatcher({
+      chain: ETH,
+      client,
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onAlert: (a) => alerts.push(a),
+    });
+    watcher.start();
+    const first = Date.now() + 5000;
+    while (alerts.length < 1 && Date.now() < first) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.strictEqual(alerts.length, 1);
+    // Change the delegate: the next periodic check (every 5th tick)
+    // must fire a second alert for the new delegate.
+    const OTHER = '0x2222222222222222222222222222222222222222';
+    code = `0xef0100${OTHER.slice(2)}`;
+    const second = Date.now() + 5000;
+    while (alerts.length < 2 && Date.now() < second) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    watcher.stop();
+    assert.strictEqual(alerts.length, 2);
+    assert.ok(alerts[1].id.endsWith(OTHER.toLowerCase()));
+  });
+
+  test('wallet not delegated fires nothing', async () => {
+    const client = createMockClient({ getBytecode: async () => '0x' });
+    const alerts: Eip7702Alert[] = [];
+    const watcher = createWatchlistWatcher({
+      chain: ETH,
+      client,
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onAlert: (a) => alerts.push(a),
+    });
+    watcher.start();
+    await new Promise((r) => setTimeout(r, 200));
+    watcher.stop();
+    assert.strictEqual(alerts.length, 0);
+  });
+});
