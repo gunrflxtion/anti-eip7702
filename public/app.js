@@ -4,19 +4,8 @@
 const API_BASE = '/api';
 const POLL_INTERVAL = 5000;
 
-const feed = document.getElementById('feed');
-const emptyState = document.getElementById('emptyState');
-const auditForm = document.getElementById('auditForm');
-const addressInput = document.getElementById('addressInput');
-const auditBtn = document.getElementById('auditBtn');
-const spinner = document.getElementById('spinner');
-const btnText = document.querySelector('.btn-text');
-const formHint = document.getElementById('formHint');
-const errorMessage = document.getElementById('errorMessage');
 const statusDot = document.getElementById('statusDot');
 const statusText = document.getElementById('statusText');
-const auditCount = document.getElementById('auditCount');
-const template = document.getElementById('auditCardTemplate');
 
 // EIP-7702 elements
 const alertsFeed = document.getElementById('alertsFeed');
@@ -88,20 +77,19 @@ let pollTimer = null;
 let mode = 'engine'; // default: engine only, no agent requests at all
 let agents = new Map(); // address (lowercase) -> agent object
 let agentDecisions = new Map(); // decision key -> decision object
-let audits = new Map(); // address -> audit object
 let alerts = new Map(); // id -> alert object
 let isPolling = false;
 
 // Initialize
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   setupTabs();
   setupTokenField();
   setupCriticalBanner();
-  loadInitialAudits();
+  // The watchlist loads first: the alerts feed only shows alerts for a
+  // locked wallet, so its address set must exist before alerts load.
+  await loadWatchlist();
   loadInitialAlerts();
-  loadWatchlist();
   connectSSE();
-  setupForm();
   setupDelegationForm();
   setupModeToggle();
 });
@@ -133,22 +121,6 @@ function setupTabs() {
   });
 }
 
-// Load initial audits
-async function loadInitialAudits() {
-  try {
-    const res = await fetch(`${API_BASE}/audits?limit=50`);
-    if (!res.ok) throw new Error('Failed to load audits');
-    const data = await res.json();
-    data.forEach(audit => addAuditToFeed(audit));
-    updateAuditCount();
-    updateEmptyState();
-  } catch (err) {
-    console.error('Initial load failed:', err);
-    setStatus('error', 'Failed to load');
-    startPollingFallback();
-  }
-}
-
 // Load initial alerts
 async function loadInitialAlerts() {
   try {
@@ -176,6 +148,7 @@ async function loadWatchlist() {
     const res = await fetch(`${API_BASE}/watchlist`);
     if (!res.ok) return;
     const data = await res.json();
+    lockedWalletSet = new Set((data.wallets || []).map(w => w.toLowerCase()));
     watchlistFeed.querySelectorAll('.alert-card').forEach(card => card.remove());
     const findings = data.findings || [];
     findings.forEach(finding => {
@@ -221,19 +194,9 @@ function connectSSE() {
       stopPollingFallback();
     };
     
-    sse.onmessage = (event) => {
-      try {
-        const audit = JSON.parse(event.data);
-        addAuditToFeed(audit);
-        updateAuditCount();
-        updateEmptyState();
-      } catch (err) {
-        console.error('SSE parse error:', err);
-      }
-    };
-
-    // Named EIP-7702 alert events: audits arrive with no event field
-    // (onmessage above), alerts arrive as `event: eip7702-alert`.
+    // Named EIP-7702 alert events arrive as `event: eip7702-alert`.
+    // (The engine still broadcasts audits over SSE, but the dashboard no
+    // longer shows the token scanner, so those messages are ignored.)
     sse.addEventListener('eip7702-alert', (event) => {
       try {
         const alert = JSON.parse(event.data);
@@ -275,7 +238,6 @@ function startPollingFallback() {
   if (isPolling) return;
   isPolling = true;
   pollTimer = setInterval(() => {
-    void pollAudits();
     void pollAlerts();
     void pollAgentDecisions();
     void loadWatchlist();
@@ -288,19 +250,6 @@ function stopPollingFallback() {
     pollTimer = null;
   }
   isPolling = false;
-}
-
-async function pollAudits() {
-  try {
-    const res = await fetch(`${API_BASE}/audits?limit=50`);
-    if (!res.ok) return;
-    const data = await res.json();
-    data.forEach(audit => addAuditToFeed(audit));
-    updateAuditCount();
-    updateEmptyState();
-  } catch (err) {
-    console.error('Polling error:', err);
-  }
 }
 
 async function pollAlerts() {
@@ -321,17 +270,6 @@ function setStatus(state, text) {
   if (state === 'connected') statusDot.classList.add('connected');
   else if (state === 'error') statusDot.classList.add('error');
   statusText.textContent = text;
-}
-
-// Audit count
-function updateAuditCount() {
-  const count = audits.size;
-  auditCount.textContent = `${count} audit${count !== 1 ? 's' : ''}`;
-}
-
-// Empty state
-function updateEmptyState() {
-  emptyState.hidden = audits.size > 0;
 }
 
 // Alerts empty state
@@ -379,255 +317,6 @@ function updateAlertSummary() {
 function showAlertsError(message) {
   alertsEmptyState.textContent = message;
   alertsEmptyState.hidden = false;
-}
-
-// Form handling
-function setupForm() {
-  auditForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const address = addressInput.value.trim();
-    
-    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) {
-      showError('Invalid address format. Must be 0x + 40 hex characters.');
-      return;
-    }
-    
-    await runOnDemandAudit(address);
-  });
-}
-
-async function runOnDemandAudit(address) {
-  setLoading(true);
-  hideError();
-  
-  try {
-    const res = await fetch(`${API_BASE}/audit`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders() },
-      body: JSON.stringify({ address }),
-    });
-    
-    const data = await res.json();
-    
-    if (!res.ok) {
-      if (res.status === 401) {
-        throw new Error('This server requires a dashboard token. Enter it in the "Dashboard token" field at the top, then try again.');
-      }
-      throw new Error(data.error || `Request failed: ${res.status}`);
-    }
-    
-    // Add to feed (will also come via SSE, but ensure immediate display)
-    addAuditToFeed(data);
-    updateAuditCount();
-    updateEmptyState();
-    
-    // Open details
-    const card = feed.querySelector(`[data-address="${data.address.toLowerCase()}"]`);
-    if (card) {
-      const details = card.querySelector('.details');
-      const toggle = card.querySelector('.details-toggle');
-      if (details && toggle) {
-        details.hidden = false;
-        toggle.setAttribute('aria-expanded', 'true');
-        toggle.textContent = 'Hide';
-      }
-    }
-    
-    addressInput.value = '';
-  } catch (err) {
-    showError(err.message);
-  } finally {
-    setLoading(false);
-  }
-}
-
-function setLoading(loading) {
-  auditBtn.disabled = loading;
-  spinner.hidden = !loading;
-  btnText.textContent = loading ? 'Auditing...' : 'Audit';
-  formHint.hidden = !loading;
-  addressInput.disabled = loading;
-}
-
-function showError(message) {
-  errorMessage.textContent = message;
-  errorMessage.hidden = false;
-}
-
-function hideError() {
-  errorMessage.hidden = true;
-}
-
-// Add audit to feed
-function addAuditToFeed(audit) {
-  const key = audit.address.toLowerCase();
-  
-  // Update existing or create new
-  if (audits.has(key)) {
-    updateAuditCard(key, audit);
-  } else {
-    createAuditCard(audit);
-  }
-  
-  audits.set(key, audit);
-  // Re-sort feed (newest first)
-  sortFeed();
-}
-
-function createAuditCard(audit) {
-  const clone = template.content.cloneNode(true);
-  const card = clone.querySelector('.audit-card');
-  card.dataset.address = audit.address.toLowerCase();
-  
-  populateCard(card, audit);
-  
-  // Details toggle
-  const toggle = card.querySelector('.details-toggle');
-  const details = card.querySelector('.details');
-  toggle.addEventListener('click', () => {
-    const expanded = toggle.getAttribute('aria-expanded') === 'true';
-    toggle.setAttribute('aria-expanded', !expanded);
-    toggle.textContent = expanded ? 'Details' : 'Hide';
-    details.hidden = expanded;
-  });
-  
-  // Insert at top (newest first)
-  feed.insertBefore(clone, feed.firstChild);
-}
-
-function updateAuditCard(key, audit) {
-  const card = feed.querySelector(`[data-address="${key}"]`);
-  if (card) {
-    populateCard(card, audit);
-  }
-}
-
-function populateCard(card, audit) {
-  // Token info
-  const nameEl = card.querySelector('.token-name');
-  const symbolEl = card.querySelector('.token-symbol');
-  const addressEl = card.querySelector('.token-address');
-  
-  const displayName = audit.name || 'Unknown Token';
-  const displaySymbol = audit.symbol ? `(${audit.symbol})` : '';
-  
-  nameEl.textContent = displayName;
-  symbolEl.textContent = displaySymbol;
-  addressEl.textContent = formatAddress(audit.address);
-  
-  // Add sample badge if needed
-  let sampleBadge = nameEl.querySelector('.sample-badge');
-  if (audit.sample) {
-    if (!sampleBadge) {
-      sampleBadge = document.createElement('span');
-      sampleBadge.className = 'sample-badge';
-      sampleBadge.textContent = 'SAMPLE';
-      nameEl.appendChild(sampleBadge);
-    }
-  } else if (sampleBadge) {
-    sampleBadge.remove();
-  }
-  
-  // Score
-  const scoreEl = card.querySelector('.score');
-  scoreEl.textContent = audit.score;
-  scoreEl.dataset.score = audit.score;
-  
-  // Verdict
-  const verdictEl = card.querySelector('.verdict-badge');
-  verdictEl.textContent = audit.verdict;
-  verdictEl.className = `verdict-badge ${audit.verdict.toLowerCase()}`;
-  
-  // Timestamp
-  const timeEl = card.querySelector('.timestamp');
-  timeEl.textContent = formatTime(audit.createdAt);
-  timeEl.dateTime = audit.createdAt;
-  
-  // Details
-  populateDetails(card, audit);
-}
-
-function populateDetails(card, audit) {
-  // Checks
-  const checksList = card.querySelector('.checks-list');
-  checksList.innerHTML = '';
-  audit.checks.forEach(check => {
-    const dt = document.createElement('dt');
-    dt.textContent = check.label;
-    const dd = document.createElement('dd');
-    dd.innerHTML = `<span class="check-status ${escapeHtml(check.status)}"></span>${escapeHtml(check.detail)}`;
-    checksList.appendChild(dt);
-    checksList.appendChild(dd);
-  });
-  
-  // Simulation
-  const simList = card.querySelector('.simulation-list');
-  simList.innerHTML = '';
-  if (audit.simulation) {
-    const sim = audit.simulation;
-    addDetailRow(simList, 'Buy OK', sim.buyOk ? 'Yes' : 'No', sim.buyOk ? 'pass' : 'fail');
-    addDetailRow(simList, 'Sell OK', sim.sellOk ? 'Yes' : 'No', sim.sellOk && !sim.sellReverted ? 'pass' : 'fail');
-    if (sim.buyTaxPct !== null) addDetailRow(simList, 'Buy Tax', `${sim.buyTaxPct}%`);
-    if (sim.sellTaxPct !== null) addDetailRow(simList, 'Sell Tax', `${sim.sellTaxPct}%`);
-    addDetailRow(simList, 'Sell Reverted', sim.sellReverted ? 'Yes' : 'No', sim.sellReverted ? 'fail' : 'pass');
-    if (sim.buyAmountOut) addDetailRow(simList, 'Buy Amount Out', formatAmount(sim.buyAmountOut));
-    if (sim.sellAmountOut) addDetailRow(simList, 'Sell Amount Out', formatAmount(sim.sellAmountOut));
-    if (sim.error) addDetailRow(simList, 'Error', sim.error, 'fail');
-  } else {
-    addDetailRow(simList, 'Simulation', 'Not available', 'unknown');
-  }
-  
-  // GoPlus
-  const goplusList = card.querySelector('.goplus-list');
-  goplusList.innerHTML = '';
-  if (audit.goplus) {
-    const gp = audit.goplus;
-    addDetailRow(goplusList, 'Honeypot', gp.isHoneypot ? 'Yes' : 'No', gp.isHoneypot ? 'fail' : 'pass');
-    addDetailRow(goplusList, 'Cannot Buy', gp.cannotBuy ? 'Yes' : 'No', gp.cannotBuy ? 'fail' : 'pass');
-    addDetailRow(goplusList, 'Cannot Sell All', gp.cannotSellAll ? 'Yes' : 'No', gp.cannotSellAll ? 'fail' : 'pass');
-    if (gp.buyTax !== null) addDetailRow(goplusList, 'Buy Tax', `${gp.buyTax}%`);
-    if (gp.sellTax !== null) addDetailRow(goplusList, 'Sell Tax', `${gp.sellTax}%`);
-    if (gp.ownerAddress) addDetailRow(goplusList, 'Owner', formatAddress(gp.ownerAddress));
-    if (gp.holderCount !== null) addDetailRow(goplusList, 'Holders', gp.holderCount.toLocaleString());
-  } else {
-    addDetailRow(goplusList, 'GoPlus', 'No data available', 'unknown');
-  }
-  
-  // Metadata
-  const metaList = card.querySelector('.meta-list');
-  metaList.innerHTML = '';
-  addDetailRow(metaList, 'Address', audit.address);
-  addDetailRow(metaList, 'Chain ID', audit.chainId);
-  addDetailRow(metaList, 'Pool Address', audit.poolAddress || 'N/A (manual audit)');
-  addDetailRow(metaList, 'Pair Type', audit.pairType || 'N/A');
-  addDetailRow(metaList, 'Liquidity', audit.liquidityUsd ? `$${audit.liquidityUsd.toLocaleString()}` : 'Unknown');
-  addDetailRow(metaList, 'Source', audit.source);
-  addDetailRow(metaList, 'Created', new Date(audit.createdAt).toLocaleString());
-  addDetailRow(metaList, 'Updated', new Date(audit.updatedAt).toLocaleString());
-}
-
-function addDetailRow(list, label, value, status = null) {
-  const dt = document.createElement('dt');
-  dt.textContent = label;
-  const dd = document.createElement('dd');
-  if (status) {
-    dd.innerHTML = `<span class="check-status ${escapeHtml(status)}"></span>${escapeHtml(value)}`;
-  } else {
-    dd.textContent = value;
-  }
-  list.appendChild(dt);
-  list.appendChild(dd);
-}
-
-function sortFeed() {
-  const cards = Array.from(feed.querySelectorAll('.audit-card'));
-  cards.sort((a, b) => {
-    const auditA = audits.get(a.dataset.address);
-    const auditB = audits.get(b.dataset.address);
-    if (!auditA || !auditB) return 0;
-    return new Date(auditB.createdAt) - new Date(auditA.createdAt);
-  });
-  cards.forEach(card => feed.appendChild(card));
 }
 
 // Delegation form handling
@@ -790,8 +479,16 @@ async function refreshAlerts() {
   }
 }
 
+// Locked wallets: the feed is about the user's own wallets, not the
+// whole chain. Only alerts whose EOA is a locked wallet reach it.
+// Before the watchlist loads (or when nothing is locked) the feed
+// stays empty and the empty state explains why.
+let lockedWalletSet = new Set();
+
 // Add alert to feed
 function addAlertToFeed(alert) {
+  if (lockedWalletSet.size === 0) return;
+  if (!alert.eoa || !lockedWalletSet.has(alert.eoa.toLowerCase())) return;
   const key = alert.id;
   
   // Update existing or create new
@@ -1134,10 +831,10 @@ function attachCopyHandlers(card) {
 }
 
 // Helpers
-// Escape text before it goes into innerHTML. Audit data comes from
-// on-chain contracts: a token can revert with any string, so a revert
-// reason or a token name must never reach the DOM unescaped. Every
-// ${...} inside an innerHTML template in this file goes through here.
+// Escape text before it goes into innerHTML. Alert data comes from
+// on-chain reads and user input: an address, a reason string, or a
+// token name must never reach the DOM unescaped. Every ${...} inside
+// an innerHTML template in this file goes through here.
 function escapeHtml(value) {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -1150,11 +847,6 @@ function escapeHtml(value) {
 function formatAddress(addr) {
   if (!addr) return 'N/A';
   return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
-}
-
-function formatAmount(wei) {
-  const eth = Number(wei) / 1e18;
-  return eth.toFixed(6);
 }
 
 function formatTime(iso) {

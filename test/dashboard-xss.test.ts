@@ -1,6 +1,10 @@
 // Tests for the dashboard XSS fix: the escapeHtml helper in
 // public/app.js, and a static check that every value interpolated
 // into an innerHTML template goes through it.
+// NOTE 2 Dec 2026: the token-scanner UI was removed from the dashboard
+// (the build is user-focused now), so the audit-card sites
+// (check.detail, value) no longer exist and are not asserted here.
+// The POST count is 1 now: only /api/check-delegation remains.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
@@ -46,8 +50,6 @@ describe('escapeHtml', () => {
     // Every value that used to flow into innerHTML raw must now go
     // through escapeHtml. These are the exact sites of the XSS fix.
     for (const site of [
-      'escapeHtml(check.detail)',
-      'escapeHtml(value)',
       'escapeHtml(reason)',
       'escapeHtml(delegate)',
       'escapeHtml(alert.eoa)',
@@ -60,8 +62,6 @@ describe('escapeHtml', () => {
     }
     // And the raw forms must be gone.
     for (const raw of [
-      '${check.detail}',
-      '${value}',
       '${reason}',
       '${delegate}',
       '${alert.eoa}',
@@ -76,14 +76,14 @@ describe('escapeHtml', () => {
 });
 
 describe('dashboard token (A-01)', () => {
-  test('both POST endpoints send the stored token as an Authorization header', async () => {
+  test('the POST endpoint sends the stored token as an Authorization header', async () => {
     const source = await fs.readFile(APP_JS, 'utf8');
-    // The two POST fetches must spread authHeaders() into their headers,
+    // The POST fetch must spread authHeaders() into its headers,
     // otherwise a server with DASHBOARD_TOKEN set answers 401 to the
-    // dashboard's own forms.
+    // dashboard's own form.
     const posts = source.match(/headers: \{ 'Content-Type': 'application\/json', \.\.\.authHeaders\(\) \}/g);
     assert.ok(posts, 'no POST fetch spreads authHeaders()');
-    assert.strictEqual(posts.length, 2, `expected 2 POST fetches with authHeaders(), got ${posts.length}`);
+    assert.strictEqual(posts.length, 1, `expected 1 POST fetch with authHeaders(), got ${posts.length}`);
     assert.ok(source.includes('Authorization: `Bearer ${token}`'), 'authHeaders() must build a Bearer header');
     assert.ok(source.includes("sessionStorage.getItem('dashboardToken')"), 'token must be read from sessionStorage');
   });
