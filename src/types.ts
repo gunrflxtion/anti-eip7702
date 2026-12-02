@@ -97,8 +97,8 @@ export interface Eip7702Alert {
    *  `approval:<txHash|history>:<wallet>:<token>:<spender>` for a risky
    *  approval on a locked wallet, `risky-transfer:<txHash>:<wallet>`
    *  for tokens leaving a locked wallet to a known drainer/sweeper,
-   *  `tx-alert:<txHash>:<wallet>:<direction>` for a token transfer
-   *  in/out of a locked wallet, `nft-transfer:<txHash>:<wallet>:
+   *  `tx-alert:<txHash>:<wallet>:<direction>:<token>` for a token
+   *  transfer in/out of a locked wallet, `nft-transfer:<txHash>:<wallet>:
    *  <token>:<tokenId>` for an NFT in/out, `swap:<txHash>:<wallet>`
    *  for an inferred swap, `token-risk:<token>` for a flagged token. */
   id: string;

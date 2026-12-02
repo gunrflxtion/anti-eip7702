@@ -260,7 +260,9 @@ export async function txTransferToAlert(args: {
   const formatted = formatTokenAmount(args.amount, meta, args.token);
   const detail = `transfer ${direction} · ${formatted}`;
   return {
-    id: `tx-alert:${args.txHash ?? 'live'}:${args.wallet.toLowerCase()}:${direction}`,
+    // The token is part of the id: one tx can move two different
+    // tokens in the same direction, and the store dedupes by id.
+    id: `tx-alert:${args.txHash ?? 'live'}:${args.wallet.toLowerCase()}:${direction}:${args.token.toLowerCase()}`,
     level: 'high',
     kind: 'tx-alert',
     eoa: args.wallet,

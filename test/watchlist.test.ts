@@ -485,3 +485,54 @@ describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
     assert.strictEqual(swaps[0].tokenIn, tokenB);
   });
 });
+
+  test('two different tokens out in one tx fire two distinct tx-alerts', async () => {
+    const targetBlock = 1001n;
+    const tokenB = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2';
+    const txHash = `0x${'99'.repeat(32)}`;
+    const logA = {
+      address: TOKEN,
+      topics: [TRANSFER_TOPIC, padded(WALLET), padded(UNKNOWN_SPENDER)],
+      data: `0x${(100n).toString(16).padStart(64, '0')}`,
+      blockNumber: targetBlock,
+      transactionHash: txHash,
+    };
+    const logB = {
+      address: tokenB,
+      topics: [TRANSFER_TOPIC, padded(WALLET), padded(UNKNOWN_SPENDER)],
+      data: `0x${(2n).toString(16).padStart(64, '0')}`,
+      blockNumber: targetBlock,
+      transactionHash: txHash,
+    };
+    let tickCount = 0;
+    const client = createMockClient({
+      getBlockNumber: async () => {
+        tickCount++;
+        return tickCount === 1 ? 1000n : targetBlock;
+      },
+      request: async ({ params }: any) => {
+        if (BigInt(params[0].fromBlock) !== targetBlock) return [];
+        // Only the out-query (topic1 = wallet) returns the logs.
+        const topics = params[0].topics as any[];
+        if (topics[1] && topics[1].includes(padded(WALLET))) return [logA, logB];
+        return [];
+      },
+    });
+    const alerts: Eip7702Alert[] = [];
+    const watcher = createWatchlistWatcher({
+      client,
+      wallets: [WALLET],
+      pollIntervalMs: 10,
+      onAlert: (a) => alerts.push(a),
+    });
+    watcher.start();
+    const deadline = Date.now() + 5000;
+    while (alerts.length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    watcher.stop();
+    assert.strictEqual(alerts.length, 2);
+    assert.strictEqual(alerts[0].kind, 'tx-alert');
+    assert.strictEqual(alerts[1].kind, 'tx-alert');
+    assert.notStrictEqual(alerts[0].id, alerts[1].id);
+  });
