@@ -543,7 +543,14 @@ function populateAlertCard(card, alert) {
     'token-risk': 'Token Risk'
   };
   kindEl.textContent = kindLabels[alert.kind] || alert.kind;
-  
+
+  // Chain badge (chain-tagged alerts; old mainnet-only alerts show nothing)
+  const chainEl = card.querySelector('.alert-chain');
+  if (chainEl) {
+    chainEl.textContent = alert.chain ? alert.chain : '';
+    chainEl.hidden = !alert.chain;
+  }
+
   // Level badge
   const levelEl = card.querySelector('.alert-level-badge');
   levelEl.textContent = alert.level.toUpperCase();

@@ -25,7 +25,15 @@ import {
   createEnrichQueue,
   createTokenMetaCache,
   formatTokenAmount,
+  routeLabel,
 } from './enrich.js';
+import {
+  CHAINS,
+  parseChainSelection,
+  applyRpcOverride,
+  type ChainConfig,
+} from './chains.js';
+import type { PublicClient } from 'viem';
 import type { InferredSwap } from './swapInfer.js';
 import type { Eip7702Alert } from './types.js';
 import { onAlert as routerOnAlert } from './agents/router.js';
@@ -190,90 +198,101 @@ async function main(): Promise<void> {
   });
   delegationWatcher.start();
 
-  // Locked-wallet watchlist (the product's core): the user locks their
-  // own wallet addresses in WATCH_WALLETS. At startup, scan each
-  // wallet's approval history over APPROVAL_HISTORY_BLOCKS and keep
-  // only approvals that are still live on chain. Then watch new blocks
-  // for fresh approvals and for tokens leaving to a known drainer.
-  // Read-only throughout: no signing, no transactions.
+  // Locked-wallet watchlist (the product's core), on EVERY Uniswap
+  // chain: the user locks their own wallet addresses in
+  // WATCH_WALLETS, and each chain gets its own client, history scan,
+  // and live watcher. Alerts are chain-tagged (ids include the chain
+  // slug). Read-only throughout: no signing, no transactions.
+  // CHAINS env picks a subset (slugs or ids, comma-separated);
+  // unset means all 22 Uniswap EVM chains. RPC_<SLUG> overrides a
+  // chain's RPC. The history scans run 4 chains at a time so the
+  // free RPCs are not hammered at startup; their findings merge and
+  // save once, so concurrent scans cannot clobber each other's file.
   const watchWallets = parseWatchWallets(process.env.WATCH_WALLETS);
   const historyBlocksRaw = Number(process.env.APPROVAL_HISTORY_BLOCKS ?? 20000);
   const historyBlocks =
     Number.isFinite(historyBlocksRaw) && historyBlocksRaw > 0 ? Math.floor(historyBlocksRaw) : 20000;
-  // Log queries go through the FALLBACK rpc only. The primary public
-  // node rejects address-less eth_getLogs outright, and the fallback
-  // transport would waste one failed round trip per chunk before
-  // reaching the RPC that actually answers (drpc, 100-block ranges).
-  const logsClient = createPublicClient({
-    chain: mainnet,
-    transport: http(RPC_URL_FALLBACK),
-  });
-  let watchlistWatcher: { start(): void; stop(): void } | null = null;
-  if (watchWallets.length > 0) {
-    console.log(`[watchlist] locked wallets: ${watchWallets.join(', ')} (history ${historyBlocks} blocks)`);
-    void (async () => {
+  const chains = parseChainSelection(process.env.CHAINS).map(applyRpcOverride);
+  const watchlistWatchers: { start(): void; stop(): void }[] = [];
+
+  // One chain's watcher + enrich worker + history scan. The watcher
+  // starts at once (it reads from the current head); the scan runs
+  // in the background and returns its findings for a single merge.
+  function setupChainWatchlist(
+    chainCfg: ChainConfig,
+    chainClient: PublicClient,
+    chainLogsClient: PublicClient,
+  ): {
+    watcher: { start(): void; stop(): void };
+    scan: () => Promise<{ findings: WatchlistFinding[]; failedChunks: number }>;
+  } {
+    const scan = async (): Promise<{ findings: WatchlistFinding[]; failedChunks: number }> => {
+      const allFindings: WatchlistFinding[] = [];
+      let failedChunks = 0;
       try {
-        const head = await logsClient.getBlockNumber();
+        const head = await chainLogsClient.getBlockNumber();
         const fromBlock = head > BigInt(historyBlocks) ? head - BigInt(historyBlocks) : 0n;
-        const allFindings: WatchlistFinding[] = [];
-        let failedChunks = 0;
         for (const wallet of watchWallets) {
-          const { findings, failedChunks: failed } = await scanApprovalHistory(logsClient, wallet, fromBlock, head);
+          const { findings, failedChunks: failed } = await scanApprovalHistory(
+            chainLogsClient,
+            chainCfg,
+            wallet,
+            fromBlock,
+            head,
+          );
           failedChunks += failed;
           for (const finding of findings) {
             allFindings.push(finding);
             const alert = findingToAlert(finding);
             // History finding: the notify title says so.
             alert.detail = 'live approval from history';
-            console.log(`[watchlist] [${finding.level}] risky approval wallet=${finding.wallet} token=${finding.token} spender=${finding.spender}`);
+            console.log(`[watchlist] [${chainCfg.slug}] [${finding.level}] risky approval wallet=${finding.wallet} token=<redacted>{finding.token} spender=${finding.spender}`);
             broadcastAlert(alert);
             void notifyRouted(alert);
           }
         }
-        const previous = await loadWatchlist();
-        const merged = new Map<string, WatchlistFinding>();
-        for (const f of previous.findings) merged.set(f.id, f);
-        for (const f of allFindings) merged.set(f.id, f);
-        await saveWatchlist({
-          wallets: watchWallets,
-          findings: [...merged.values()],
-          updatedAt: new Date().toISOString(),
-        });
         console.log(
-          `[watchlist] history scan done: ${allFindings.length} live risky approval(s)` +
+          `[watchlist] [${chainCfg.slug}] history scan done: ${allFindings.length} live risky approval(s)` +
             (failedChunks > 0 ? `, ${failedChunks} chunk(s) failed - history is incomplete, re-scan on next restart` : ', full window scanned'),
         );
       } catch (error) {
-        console.error('[watchlist] history scan failed:', error);
+        console.error(`[watchlist] [${chainCfg.slug}] history scan failed:`, error);
       }
-    })();
+      return { findings: allFindings, failedChunks };
+    };
     // Async enrichment worker (off the 12s poll hot path): swap
-    // candidates from the watcher get their pool/dex attached here
-    // from the tx receipt, then one swap alert is saved + notified.
-    // A swap notifies once, after enrichment, never raw.
-    const metaCache = createTokenMetaCache(client);
+    // candidates get their pool/dex AND their router attached here
+    // (Uniswap, 1inch, ParaSwap, OKX DEX, Bitget Swap, or any other
+    // router contract the wallet called), then one swap alert is
+    // saved + notified. A swap notifies once, after enrichment.
+    const metaCache = createTokenMetaCache(chainClient);
     const enrichQueue = createEnrichQueue<InferredSwap>(async (swap) => {
-      const enriched = await enrichSwap(client, swap);
+      const enriched = await enrichSwap(chainClient, swap);
       const metaIn = await metaCache.getMeta(swap.tokenIn);
       const metaOut = await metaCache.getMeta(swap.tokenOut);
       const amountIn = formatTokenAmount(swap.amountIn, metaIn, swap.tokenIn);
       const amountOut = formatTokenAmount(swap.amountOut, metaOut, swap.tokenOut);
       const flagged =
         enriched.tokenInRisk === 'flagged' || enriched.tokenOutRisk === 'flagged';
+      const route = enriched.route ? routeLabel(enriched.route) : null;
       const detail =
         `swap · ${amountOut} -> ${amountIn}` +
-        (enriched.route ? ` via ${enriched.route.dex}` : ' (inferred, no Swap log)');
+        (route ? ` via ${route}` : ' (inferred, no route found)');
       const alert: Eip7702Alert = {
-        id: `swap:${swap.txHash}:${swap.wallet.toLowerCase()}`,
+        id: `swap:${chainCfg.slug}:${swap.txHash}:${swap.wallet.toLowerCase()}`,
+        chain: chainCfg.slug,
+        chainId: chainCfg.chainId,
         level: flagged ? 'critical' : 'high',
         kind: 'swap',
         eoa: swap.wallet,
         delegate: enriched.route?.pool ?? swap.tokenIn,
         reason:
-          `Swap inferred for your locked wallet ${swap.wallet}: ` +
+          `Swap inferred for your locked wallet ${swap.wallet} on ${chainCfg.name}: ` +
           `${amountOut} -> ${amountIn} in tx ${swap.txHash}.` +
           (enriched.route
-            ? ` Pool ${enriched.route.pool} (${enriched.route.dex}).`
+            ? enriched.route.dex !== 'unknown'
+              ? ` Pool ${enriched.route.pool} (${enriched.route.dex}).`
+              : ` Router ${route ?? enriched.route.pool}.`
             : ' No pool Swap log found in the receipt, so this is an inference from the wallet transfers, not a confirmed pool swap.') +
           (flagged ? ' One of the tokens is flagged.' : ''),
         txHash: swap.txHash,
@@ -285,8 +304,9 @@ async function main(): Promise<void> {
       broadcastAlert(alert);
       await notifyRouted(alert);
     });
-    watchlistWatcher = createWatchlistWatcher({
-      client: logsClient,
+    const watcher = createWatchlistWatcher({
+      client: chainLogsClient,
+      chain: chainCfg,
       wallets: watchWallets,
       txAlerts: TX_ALERTS,
       onSwapCandidate: (swap) => enrichQueue.enqueue(swap),
@@ -308,12 +328,64 @@ async function main(): Promise<void> {
         })();
       },
       onAlert: (alert) => {
-        console.log(`[watchlist] [${alert.level}] ${alert.kind} eoa=${alert.eoa ?? '-'} delegate=${alert.delegate} ${alert.reason.slice(0, 120)}`);
+        console.log(`[watchlist] [${chainCfg.slug}] [${alert.level}] ${alert.kind} eoa=${alert.eoa ?? '-'} delegate=${alert.delegate} ${alert.reason.slice(0, 120)}`);
         broadcastAlert(alert);
         void notifyRouted(alert);
       },
     });
-    watchlistWatcher.start();
+    return { watcher, scan };
+  }
+
+  if (watchWallets.length > 0) {
+    console.log(`[watchlist] locked wallets: ${watchWallets.join(', ')} (history ${historyBlocks} blocks, chains: ${chains.map((c) => c.slug).join(', ')})`);
+    const scanJobs: (() => Promise<{ findings: WatchlistFinding[]; failedChunks: number }>)[] = [];
+    for (const chainCfg of chains) {
+      const chainClient = createPublicClient({
+        chain: chainCfg.chain,
+        transport: http(chainCfg.rpc),
+      });
+      // Log queries go through the chain's drpc RPC. The primary
+      // public node rejects address-less eth_getLogs outright, and
+      // the transfer-in query has no address field.
+      const chainLogsClient = createPublicClient({
+        chain: chainCfg.chain,
+        // 30s timeout: the default 10s is too short when 4 history
+        // scans share the free RPCs at startup, and a timed-out poll
+        // tick skips a whole 12s round.
+        transport: http(chainCfg.logsRpc, { timeout: 30_000 }),
+      });
+      const { watcher, scan } = setupChainWatchlist(chainCfg, chainClient, chainLogsClient);
+      watcher.start();
+      watchlistWatchers.push(watcher);
+      scanJobs.push(scan);
+    }
+    // History scans run 4 chains at a time; findings merge and save
+    // once, so no scan clobbers another's file.
+    void (async () => {
+      const all: WatchlistFinding[] = [];
+      let failedTotal = 0;
+      for (let i = 0; i < scanJobs.length; i += 4) {
+        const batch = scanJobs.slice(i, i + 4);
+        const results = await Promise.all(batch.map((job) => job()));
+        for (const result of results) {
+          all.push(...result.findings);
+          failedTotal += result.failedChunks;
+        }
+      }
+      const previous = await loadWatchlist();
+      const merged = new Map<string, WatchlistFinding>();
+      for (const f of previous.findings) merged.set(f.id, f);
+      for (const f of all) merged.set(f.id, f);
+      await saveWatchlist({
+        wallets: watchWallets,
+        findings: [...merged.values()],
+        updatedAt: new Date().toISOString(),
+      });
+      console.log(
+        `[watchlist] history scans done: ${all.length} live risky approval(s) across ${chains.length} chain(s)` +
+          (failedTotal > 0 ? `, ${failedTotal} chunk(s) failed - history is incomplete, re-scan on next restart` : ''),
+      );
+    })();
   } else {
     console.log('[watchlist] no WATCH_WALLETS set: locked-wallet monitoring is off (set WATCH_WALLETS in .env to turn it on)');
   }
@@ -322,7 +394,7 @@ async function main(): Promise<void> {
     console.log('Shutting down...');
     stopListener();
     delegationWatcher.stop();
-    watchlistWatcher?.stop();
+    for (const w of watchlistWatchers) w.stop();
     // server.close waits for established connections, and SSE
     // connections never end on their own: with a dashboard tab open
     // the process would hang here. Drop the live connections first,

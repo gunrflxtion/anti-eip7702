@@ -94,14 +94,21 @@ export interface Eip7702Alert {
    *  `massauth:<txHash>:<eoa>` for mass-authorization (P5),
    *  `batchphish:<txHash>:<eoa>` for batch phishing (P2),
    *  `executor:<delegate>:<eoa>` for unguarded-executor exposure (P4),
-   *  `approval:<txHash|history>:<wallet>:<token>:<spender>` for a risky
-   *  approval on a locked wallet, `risky-transfer:<txHash>:<wallet>`
-   *  for tokens leaving a locked wallet to a known drainer/sweeper,
-   *  `tx-alert:<txHash>:<wallet>:<direction>:<token>` for a token
-   *  transfer in/out of a locked wallet, `nft-transfer:<txHash>:<wallet>:
-   *  <token>:<tokenId>` for an NFT in/out, `swap:<txHash>:<wallet>`
-   *  for an inferred swap, `token-risk:<token>` for a flagged token. */
+   *  `approval:<chain>:<txHash|history>:<wallet>:<token>:<spender>`
+   *  for a risky approval on a locked wallet,
+   *  `risky-transfer:<chain>:<txHash>:<wallet>` for tokens leaving a
+   *  locked wallet to a known drainer/sweeper,
+   *  `tx-alert:<chain>:<txHash>:<wallet>:<direction>:<token>` for a
+   *  token transfer in/out of a locked wallet,
+   *  `nft-transfer:<chain>:<txHash>:<wallet>:<token>:<tokenId>` for
+   *  an NFT in/out, `swap:<chain>:<txHash>:<wallet>` for an inferred
+   *  swap, `token-risk:<token>` for a flagged token. The chain is
+   *  part of the id: the same tx hash can exist on two chains. */
   id: string;
+  /** Chain slug, for example "base". Absent for the old mainnet-only
+   *  delegation alerts, which never carried one. */
+  chain?: string;
+  chainId?: number;
   level: AlertLevel;
   kind:
     | 'delegation'
@@ -141,6 +148,8 @@ export interface Eip7702Alert {
 export interface WatchEvent {
   kind: 'tx-alert' | 'nft-transfer' | 'swap' | 'token-risk' | 'risky-approval' | 'risky-transfer' | 'delegation';
   level: AlertLevel;
+  /** Chain slug, for example "base". */
+  chain?: string;
   /** The locked wallet this event is about. */
   eoa: string | null;
   token?: string;

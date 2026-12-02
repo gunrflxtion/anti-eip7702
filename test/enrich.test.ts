@@ -46,7 +46,49 @@ describe('enrichSwapRoute', () => {
       }),
     } as any;
     const route = await enrichSwapRoute(client, swap);
-    assert.deepStrictEqual(route, { dex: 'Uniswap V3', pool });
+    assert.deepStrictEqual(route, { dex: 'Uniswap V3', pool, router: null, routerAddress: null });
+  });
+
+  test('a 1inch tx resolves the router name even with no Swap log', async () => {
+    const swap: InferredSwap = {
+      wallet: '0x1E3623906579C43Ccc6d4E2975eF1f8B42c61D09',
+      tokenOut: '0xaaa',
+      tokenIn: '0xbbb',
+      amountOut: 1n,
+      amountIn: 2n,
+      txHash: '0xabc',
+      blockNumber: 1,
+    };
+    const client = {
+      getTransactionReceipt: async () => ({ logs: [] }),
+      getTransaction: async () => ({ to: '0x111111125421cA6dc452d289314280a0f8842A65' }),
+    } as any;
+    const route = await enrichSwapRoute(client, swap, 1);
+    assert.deepStrictEqual(route, {
+      dex: 'unknown',
+      pool: '0x111111125421cA6dc452d289314280a0f8842A65',
+      router: '1inch',
+      routerAddress: '0x111111125421cA6dc452d289314280a0f8842A65',
+    });
+  });
+
+  test('an unknown router keeps the address, name stays null', async () => {
+    const swap: InferredSwap = {
+      wallet: '0x1E3623906579C43Ccc6d4E2975eF1f8B42c61D09',
+      tokenOut: '0xaaa',
+      tokenIn: '0xbbb',
+      amountOut: 1n,
+      amountIn: 2n,
+      txHash: '0xabc',
+      blockNumber: 1,
+    };
+    const client = {
+      getTransactionReceipt: async () => ({ logs: [] }),
+      getTransaction: async () => ({ to: '0x0000000000000000000000000000000000000002' }),
+    } as any;
+    const route = await enrichSwapRoute(client, swap, 1);
+    assert.strictEqual(route?.router, null);
+    assert.strictEqual(route?.routerAddress, '0x0000000000000000000000000000000000000002');
   });
 
   test('no Swap log in the receipt means no route (stays inferred)', async () => {

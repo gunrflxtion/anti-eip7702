@@ -10,6 +10,7 @@
 import type { PublicClient } from 'viem';
 import { assessTokenRisk, verifiedTokenSymbol } from './risk/tokenRisk.js';
 import type { InferredSwap } from './swapInfer.js';
+import { lookupRouter, shortRouter } from './routers.js';
 
 // keccak("Swap(address,uint256,uint256,uint256,uint256,address)") Uniswap V2
 export const SWAP_V2_TOPIC =
@@ -110,31 +111,73 @@ export function formatTokenAmount(raw: bigint, meta: TokenMeta | null, token: st
 export interface SwapRoute {
   dex: 'Uniswap V2' | 'Uniswap V3' | 'unknown';
   pool: string;
+  /** Brand name of the router the wallet called, for example
+   *  "Uniswap", "1inch", "OKX DEX", "Bitget Swap". Null when the
+   *  router is not in the registry: the swap is still detected
+   *  (it is inferred from the wallet's transfers), only the name
+   *  is missing, and routerAddress carries the raw contract. */
+  router: string | null;
+  routerAddress: string | null;
 }
 
-/** Attach a pool/dex to an inferred swap from the tx receipt's Swap
- *  logs. Returns null when the receipt has no Swap log (the swap
- *  stays inferred-only, and is labeled as such). */
+/** Attach a pool/dex and a router to an inferred swap. The pool
+ *  comes from the tx receipt's Swap logs (Uniswap V2/V3 only); the
+ *  router comes from the transaction's `to` address, looked up in
+ *  the named registry. Returns null when the receipt has no Swap
+ *  log AND the tx has no callable router (the swap stays
+ *  inferred-only, and is labeled as such). */
 export async function enrichSwapRoute(
   client: PublicClient,
   swap: InferredSwap,
+  chainId?: number,
 ): Promise<SwapRoute | null> {
   let receipt: any;
+  let tx: any;
   try {
     receipt = await (client as any).getTransactionReceipt({ hash: swap.txHash as `0x${string}` });
   } catch {
-    return null;
+    receipt = null;
   }
+  try {
+    tx = await (client as any).getTransaction({ hash: swap.txHash as `0x${string}` });
+  } catch {
+    tx = null;
+  }
+  const routerAddress = (tx?.to as string | null) ?? null;
+  const router = routerAddress ? lookupRouter(routerAddress, chainId) : null;
   for (const log of receipt?.logs ?? []) {
     const topic0 = (log.topics?.[0] ?? '').toLowerCase();
     if (topic0 === SWAP_V2_TOPIC || topic0 === SWAP_V3_TOPIC) {
       return {
         dex: topic0 === SWAP_V2_TOPIC ? 'Uniswap V2' : 'Uniswap V3',
         pool: log.address,
+        router,
+        routerAddress,
       };
     }
   }
+  // No Uniswap Swap log, but the wallet called a router contract:
+  // the swap still happened (the transfer legs prove it), and the
+  // route is whatever that contract is.
+  if (routerAddress) {
+    return {
+      dex: 'unknown',
+      pool: routerAddress,
+      router,
+      routerAddress,
+    };
+  }
   return null;
+}
+
+/** Human route label for a swap alert: the router brand when known,
+ *  else the router contract short address, else "inferred" when the
+ *  route could not be resolved at all. */
+export function routeLabel(route: SwapRoute | null): string {
+  if (!route) return 'inferred';
+  if (route.router) return route.router;
+  if (route.routerAddress) return `via ${shortRouter(route.routerAddress)}`;
+  return 'inferred';
 }
 
 export interface EnrichedSwap {
@@ -150,7 +193,7 @@ export async function enrichSwap(
   flaggedTokens: ReadonlySet<string> = new Set(),
 ): Promise<EnrichedSwap> {
   const [route, tokenInRisk, tokenOutRisk] = await Promise.all([
-    enrichSwapRoute(client, swap),
+    enrichSwapRoute(client, swap, swap.chainId),
     Promise.resolve(assessTokenRisk(swap.tokenIn, flaggedTokens)),
     Promise.resolve(assessTokenRisk(swap.tokenOut, flaggedTokens)),
   ]);

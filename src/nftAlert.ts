@@ -124,6 +124,7 @@ export function nftTransferToAlert(
   transfer: NftTransfer,
   wallet: string,
   collection?: string,
+  chain?: import('./chains.js').ChainConfig,
 ): Eip7702Alert {
   const me = wallet.toLowerCase();
   const direction = transfer.to.toLowerCase() === me ? 'in' : 'out';
@@ -145,7 +146,9 @@ export function nftTransferToAlert(
       ? ' If this was not you, check the transaction at once.'
       : '');
   return {
-    id: `nft-transfer:${transfer.txHash ?? 'live'}:${wallet.toLowerCase()}:${transfer.token.toLowerCase()}:${transfer.tokenId.toString()}`,
+    id: `nft-transfer:${chain?.slug ?? 'unknown'}:${transfer.txHash ?? 'live'}:${wallet.toLowerCase()}:${transfer.token.toLowerCase()}:${transfer.tokenId.toString()}`,
+    chain: chain?.slug,
+    chainId: chain?.chainId,
     level: 'high',
     kind: 'nft-transfer',
     eoa: wallet,

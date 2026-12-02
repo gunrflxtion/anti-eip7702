@@ -23,11 +23,17 @@ export interface InferredSwap {
   amountIn: bigint;
   txHash: string;
   blockNumber: number;
+  /** Chain slug, for example "base". Set by the watcher that
+   *  inferred the swap; the enricher needs it to resolve the
+   *  per-chain Uniswap router address. */
+  chain?: string;
+  chainId?: number;
 }
 
 export function inferSwapFromTransfers(
   wallet: string,
   legs: TransferLeg[],
+  chain?: import('./chains.js').ChainConfig,
 ): InferredSwap | null {
   const me = wallet.toLowerCase();
   // Group by tx: only legs of the same transaction can be one swap.
@@ -54,6 +60,8 @@ export function inferSwapFromTransfers(
       amountIn: inn.amount,
       txHash,
       blockNumber: out.blockNumber,
+      chain: chain?.slug,
+      chainId: chain?.chainId,
     };
   }
   return null;

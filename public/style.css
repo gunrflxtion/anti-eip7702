@@ -1004,3 +1004,14 @@ h2 {
   .result-list dt,
   .alert-row dt { margin-bottom: 2px; }
 }
+
+.alert-chain {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--hatch-widget-on-accent);
+  background: var(--hatch-widget-accent);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+}

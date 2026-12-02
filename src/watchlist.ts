@@ -25,6 +25,7 @@ import {
 } from './nftAlert.js';
 import { inferSwapFromTransfers, type TransferLeg } from './swapInfer.js';
 import { createTokenMetaCache, formatTokenAmount } from './enrich.js';
+import type { ChainConfig } from './chains.js';
 
 export const APPROVAL_TOPIC =
   '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925';
@@ -63,6 +64,10 @@ export type ApprovalKind = 'erc20' | 'erc721-all';
 
 export interface WatchlistFinding {
   id: string;
+  /** Chain slug, for example "base". Part of the id: the same
+   *  approval can exist on two chains. */
+  chain: string;
+  chainId: number;
   wallet: string;
   token: string;
   spender: string;
@@ -225,7 +230,9 @@ function shortAddress(address: string): string {
 
 export function findingToAlert(finding: WatchlistFinding): Eip7702Alert {
   return {
-    id: `approval:${finding.txHash ?? 'history'}:${finding.wallet.toLowerCase()}:${finding.token.toLowerCase()}:${finding.spender.toLowerCase()}`,
+    id: `approval:${finding.chain}:${finding.txHash ?? 'history'}:${finding.wallet.toLowerCase()}:${finding.token.toLowerCase()}:${finding.spender.toLowerCase()}`,
+    chain: finding.chain,
+    chainId: finding.chainId,
     level: finding.level,
     kind: 'risky-approval',
     eoa: finding.wallet,
@@ -245,6 +252,7 @@ export function findingToAlert(finding: WatchlistFinding): Eip7702Alert {
  *  amount ("120 USDC") comes from the token-meta cache when it
  *  resolves, else the raw amount. */
 export async function txTransferToAlert(args: {
+  chain: ChainConfig;
   wallet: string;
   token: string;
   from: string;
@@ -260,9 +268,12 @@ export async function txTransferToAlert(args: {
   const formatted = formatTokenAmount(args.amount, meta, args.token);
   const detail = `transfer ${direction} · ${formatted}`;
   return {
-    // The token is part of the id: one tx can move two different
-    // tokens in the same direction, and the store dedupes by id.
-    id: `tx-alert:${args.txHash ?? 'live'}:${args.wallet.toLowerCase()}:${direction}:${args.token.toLowerCase()}`,
+    // The chain and the token are part of the id: one tx can move
+    // two different tokens in the same direction, the same tx hash
+    // can exist on two chains, and the store dedupes by id.
+    id: `tx-alert:${args.chain.slug}:${args.txHash ?? 'live'}:${args.wallet.toLowerCase()}:${direction}:${args.token.toLowerCase()}`,
+    chain: args.chain.slug,
+    chainId: args.chain.chainId,
     level: 'high',
     kind: 'tx-alert',
     eoa: args.wallet,
@@ -285,6 +296,7 @@ export async function txTransferToAlert(args: {
 // failures are kept and marked unverified instead of silently dropped.
 export async function scanApprovalHistory(
   client: PublicClient,
+  chain: ChainConfig,
   wallet: string,
   fromBlock: bigint,
   toBlock: bigint,
@@ -397,7 +409,9 @@ export async function scanApprovalHistory(
     }
     reason += ` ${revokeInstruction(wallet, entry.token, entry.spender)}`;
     findings.push({
-      id: `approval:history:${wallet.toLowerCase()}:${entry.token.toLowerCase()}:${entry.spender.toLowerCase()}:${entry.kind}`,
+      id: `approval:${chain.slug}:history:${wallet.toLowerCase()}:${entry.token.toLowerCase()}:${entry.spender.toLowerCase()}:${entry.kind}`,
+      chain: chain.slug,
+      chainId: chain.chainId,
       wallet,
       token: getAddress(entry.token),
       spender: getAddress(entry.spender),
@@ -423,6 +437,8 @@ export async function scanApprovalHistory(
 // enrichment (the watcher never blocks on enrichment).
 export function createWatchlistWatcher(options: {
   client: PublicClient;
+  /** Chain this watcher reads. Alert ids are chain-scoped. */
+  chain: ChainConfig;
   wallets: string[];
   onAlert?: (a: Eip7702Alert) => void;
   onFinding?: (f: WatchlistFinding) => void;
@@ -438,6 +454,7 @@ export function createWatchlistWatcher(options: {
 }): { start(): void; stop(): void } {
   const {
     client,
+    chain,
     wallets,
     onAlert,
     onFinding,
@@ -488,7 +505,9 @@ export function createWatchlistWatcher(options: {
               const assessment = assessApproval({ spender, kind: 'erc20' });
               if (assessment.level === 'low') continue;
               const finding: WatchlistFinding = {
-                id: `approval:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}:${token.toLowerCase()}:${spender.toLowerCase()}:erc20`,
+                id: `approval:${chain.slug}:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}:${token.toLowerCase()}:${spender.toLowerCase()}:erc20`,
+                chain: chain.slug,
+                chainId: chain.chainId,
                 wallet: owner,
                 token: getAddress(token),
                 spender: getAddress(spender),
@@ -517,7 +536,9 @@ export function createWatchlistWatcher(options: {
               const assessment = assessApproval({ spender, kind: 'erc721-all' });
               if (assessment.level === 'low') continue;
               const finding: WatchlistFinding = {
-                id: `approval:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}:${token.toLowerCase()}:${spender.toLowerCase()}:erc721-all`,
+                id: `approval:${chain.slug}:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}:${token.toLowerCase()}:${spender.toLowerCase()}:erc721-all`,
+                chain: chain.slug,
+                chainId: chain.chainId,
                 wallet: owner,
                 token: getAddress(token),
                 spender: getAddress(spender),
@@ -548,7 +569,9 @@ export function createWatchlistWatcher(options: {
               if (log.topics?.[3]) {
                 if (isKnownSweeper(to) || isDenylistedCaller(to)) {
                   const alert: Eip7702Alert = {
-                    id: `risky-transfer:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}`,
+                    id: `risky-transfer:${chain.slug}:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}`,
+                    chain: chain.slug,
+                    chainId: chain.chainId,
                     level: 'critical',
                     kind: 'risky-transfer',
                     eoa: owner,
@@ -576,6 +599,7 @@ export function createWatchlistWatcher(options: {
                     nft,
                     owner,
                     meta?.symbol ?? meta?.name ?? undefined,
+                    chain,
                   );
                   try {
                     onAlert?.(alert);
@@ -596,7 +620,9 @@ export function createWatchlistWatcher(options: {
               });
               if (isKnownSweeper(to) || isDenylistedCaller(to)) {
                 const alert: Eip7702Alert = {
-                  id: `risky-transfer:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}`,
+                  id: `risky-transfer:${chain.slug}:${log.transactionHash ?? 'live'}:${owner.toLowerCase()}`,
+                  chain: chain.slug,
+                  chainId: chain.chainId,
                   level: 'critical',
                   kind: 'risky-transfer',
                   eoa: owner,
@@ -618,6 +644,7 @@ export function createWatchlistWatcher(options: {
               }
               if (!txAlerts) continue;
               const txAlert = await txTransferToAlert({
+                chain,
                 wallet: owner,
                 token,
                 from: owner,
@@ -663,6 +690,7 @@ export function createWatchlistWatcher(options: {
                       nft,
                       to,
                       meta?.symbol ?? meta?.name ?? undefined,
+                      chain,
                     );
                     try {
                       onAlert?.(alert);
@@ -683,6 +711,7 @@ export function createWatchlistWatcher(options: {
                 });
                 if (!txAlerts) continue;
                 const txAlert = await txTransferToAlert({
+                  chain,
                   wallet: to,
                   token,
                   from,
@@ -730,6 +759,7 @@ export function createWatchlistWatcher(options: {
                   nft,
                   me,
                   meta?.symbol ?? meta?.name ?? undefined,
+                  chain,
                 );
                 try {
                   onAlert?.(alert);
@@ -747,7 +777,7 @@ export function createWatchlistWatcher(options: {
           // blocks on enrichment.
           if (onSwapCandidate) {
             for (const wallet of wallets) {
-              const swap = inferSwapFromTransfers(wallet, blockLegs);
+              const swap = inferSwapFromTransfers(wallet, blockLegs, chain);
               if (swap) {
                 try {
                   onSwapCandidate(swap);
@@ -758,13 +788,17 @@ export function createWatchlistWatcher(options: {
             }
           }
         } catch (error) {
-          console.warn('[watchlist] Failed to fetch logs for block', bn, error);
+          const short = (error as any)?.shortMessage ?? (error as any)?.message ?? String(error);
+          console.warn(`[watchlist] [${chain.slug}] Failed to fetch logs for block ${bn}: ${short}`);
         }
         processedUpTo = bn;
       }
       lastProcessedBlock = processedUpTo;
     } catch (error) {
-      console.warn('[watchlist] Poll failed', error);
+      // One line, not the whole RPC error object: a rate-limited
+      // chain polls every 12s and would flood the log otherwise.
+      const short = (error as any)?.shortMessage ?? (error as any)?.message ?? String(error);
+      console.warn(`[watchlist] [${chain.slug}] Poll failed: ${short}`);
     }
   }
 

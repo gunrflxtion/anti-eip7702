@@ -16,6 +16,9 @@ import {
 import { decideCheckDelegationLevel, BASE_EIP7702_PROXY, KNOWN_SWEEPERS } from '../src/eip7702Alert.js';
 import type { PublicClient, Eip7702Alert } from '../src/types.js';
 import type { WatchlistFinding } from '../src/watchlist.js';
+import { CHAINS } from '../src/chains.js';
+
+const ETH = CHAINS[0];
 
 const WALLET = '0x1E3623906579C43Ccc6d4E2975eF1f8B42c61D09';
 const TOKEN = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
@@ -146,7 +149,7 @@ describe('scanApprovalHistory', () => {
       request: async () => [approvalLog(UNKNOWN_SPENDER, 1000n)],
       readContract: async () => 1000n,
     });
-    const { findings } = await scanApprovalHistory(client, WALLET, 0n, 1000n, 2000);
+    const { findings } = await scanApprovalHistory(client, ETH, WALLET, 0n, 1000n, 2000);
     assert.strictEqual(findings.length, 1);
     assert.strictEqual(findings[0].level, 'high');
     assert.strictEqual(findings[0].token, getAddress(TOKEN));
@@ -163,7 +166,7 @@ describe('scanApprovalHistory', () => {
       ],
       readContract: async () => 0n,
     });
-    const { findings } = await scanApprovalHistory(client, WALLET, 0n, 1000n, 2000);
+    const { findings } = await scanApprovalHistory(client, ETH, WALLET, 0n, 1000n, 2000);
     assert.strictEqual(findings.length, 0);
   });
 
@@ -172,7 +175,7 @@ describe('scanApprovalHistory', () => {
       request: async () => [approvalLog(UNKNOWN_SPENDER, 1000n)],
       readContract: async () => 0n,
     });
-    const { findings } = await scanApprovalHistory(client, WALLET, 0n, 1000n, 2000);
+    const { findings } = await scanApprovalHistory(client, ETH, WALLET, 0n, 1000n, 2000);
     assert.strictEqual(findings.length, 0);
   });
 
@@ -183,7 +186,7 @@ describe('scanApprovalHistory', () => {
         throw new Error('no allowance function');
       },
     });
-    const { findings } = await scanApprovalHistory(client, WALLET, 0n, 1000n, 2000);
+    const { findings } = await scanApprovalHistory(client, ETH, WALLET, 0n, 1000n, 2000);
     assert.strictEqual(findings.length, 1);
     assert.strictEqual(findings[0].verifiedLive, false);
     assert.ok(findings[0].reason.includes('could not be verified'));
@@ -194,7 +197,7 @@ describe('scanApprovalHistory', () => {
       request: async () => [approvalLog(SWEEPER, 1000n)],
       readContract: async () => 1000n,
     });
-    const { findings } = await scanApprovalHistory(client, WALLET, 0n, 1000n, 2000);
+    const { findings } = await scanApprovalHistory(client, ETH, WALLET, 0n, 1000n, 2000);
     assert.strictEqual(findings.length, 1);
     assert.strictEqual(findings[0].level, 'critical');
   });
@@ -211,13 +214,13 @@ describe('scanApprovalHistory', () => {
       request: async () => [allLog(true, 900n), allLog(false, 950n)],
       readContract: async () => false,
     });
-    assert.strictEqual((await scanApprovalHistory(revoked, WALLET, 0n, 1000n, 2000)).findings.length, 0);
+    assert.strictEqual((await scanApprovalHistory(revoked, ETH, WALLET, 0n, 1000n, 2000)).findings.length, 0);
 
     const live = createMockClient({
       request: async () => [allLog(true, 900n)],
       readContract: async () => true,
     });
-    const { findings } = await scanApprovalHistory(live, WALLET, 0n, 1000n, 2000);
+    const { findings } = await scanApprovalHistory(live, ETH, WALLET, 0n, 1000n, 2000);
     assert.strictEqual(findings.length, 1);
     assert.strictEqual(findings[0].kind, 'erc721-all');
   });
@@ -228,7 +231,7 @@ describe('scanApprovalHistory', () => {
         throw new Error('boom');
       },
     });
-    const { findings, failedChunks } = await scanApprovalHistory(client, WALLET, 0n, 100n, 100);
+    const { findings, failedChunks } = await scanApprovalHistory(client, ETH, WALLET, 0n, 100n, 100);
     assert.strictEqual(findings.length, 0);
     assert.ok(failedChunks > 0);
   });
@@ -238,7 +241,7 @@ describe('scanApprovalHistory', () => {
       request: async () => [approvalLog(UNKNOWN_SPENDER, 1000n)],
       readContract: async () => 1000n,
     });
-    const { findings: [finding] } = await scanApprovalHistory(client, WALLET, 0n, 1000n, 2000);
+    const { findings: [finding] } = await scanApprovalHistory(client, ETH, WALLET, 0n, 1000n, 2000);
     const alert = findingToAlert(finding);
     assert.strictEqual(alert.kind, 'risky-approval');
     assert.strictEqual(alert.eoa, WALLET);
@@ -269,6 +272,7 @@ describe('createWatchlistWatcher (live)', () => {
     const findings: WatchlistFinding[] = [];
     const alerts: Eip7702Alert[] = [];
     const watcher = createWatchlistWatcher({
+      chain: ETH,
       client,
       wallets: [WALLET],
       pollIntervalMs: 10,
@@ -306,6 +310,7 @@ describe('createWatchlistWatcher (live)', () => {
     });
     const findings: WatchlistFinding[] = [];
     const watcher = createWatchlistWatcher({
+      chain: ETH,
       client,
       wallets: [WALLET],
       pollIntervalMs: 10,
@@ -336,6 +341,7 @@ describe('createWatchlistWatcher (live)', () => {
     });
     const alerts: Eip7702Alert[] = [];
     const watcher = createWatchlistWatcher({
+      chain: ETH,
       client,
       wallets: [WALLET],
       pollIntervalMs: 10,
@@ -384,6 +390,7 @@ describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
     };
     const alerts: Eip7702Alert[] = [];
     const watcher = createWatchlistWatcher({
+      chain: ETH,
       client: topicAwareClient(targetBlock, log),
       wallets: [WALLET],
       pollIntervalMs: 10,
@@ -399,6 +406,8 @@ describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
     assert.strictEqual(alerts[0].kind, 'tx-alert');
     assert.strictEqual(alerts[0].level, 'high');
     assert.ok(alerts[0].detail?.startsWith('transfer in ·'));
+    assert.ok(alerts[0].id.startsWith('tx-alert:ethereum:'));
+    assert.strictEqual(alerts[0].chain, 'ethereum');
   });
 
   test('ERC-721 transfer out fires one nft-transfer alert', async () => {
@@ -417,6 +426,7 @@ describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
     };
     const alerts: Eip7702Alert[] = [];
     const watcher = createWatchlistWatcher({
+      chain: ETH,
       client: topicAwareClient(targetBlock, log),
       wallets: [WALLET],
       pollIntervalMs: 10,
@@ -469,6 +479,7 @@ describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
     });
     const swaps: any[] = [];
     const watcher = createWatchlistWatcher({
+      chain: ETH,
       client,
       wallets: [WALLET],
       pollIntervalMs: 10,
@@ -483,6 +494,7 @@ describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
     assert.strictEqual(swaps.length, 1);
     assert.strictEqual(swaps[0].tokenOut, TOKEN);
     assert.strictEqual(swaps[0].tokenIn, tokenB);
+    assert.strictEqual(swaps[0].chain, 'ethereum');
   });
 });
 
@@ -520,6 +532,7 @@ describe('createWatchlistWatcher movements (tx + NFT alerts)', () => {
     });
     const alerts: Eip7702Alert[] = [];
     const watcher = createWatchlistWatcher({
+      chain: ETH,
       client,
       wallets: [WALLET],
       pollIntervalMs: 10,
